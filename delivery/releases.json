@@ -18,9 +18,9 @@
     "image": "ghcr.io/justcop/github-actions-cleanup-{arch}"
   },
   "govee-temporary-display": {
-    "sha": "be4be9e1a0341454984f0e743f362a2b1698e28f",
-    "compatibility": "c77a86d110836ad7ced890f0259ee0f7a09e3bb93bddde801c2fa5f0a874ebed",
-    "version": "0.6.5",
+    "sha": "0b4815fd56a2cc6463d404fb045d4dff851d96ea",
+    "compatibility": "9da33f619caa424360cf3059977f980010b97b59153126d2714a6c53008644d9",
+    "version": "0.6.6",
     "image": "ghcr.io/justcop/govee-temporary-display-{arch}"
   },
   "lastfm_analytics": {
