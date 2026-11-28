@@ -288,26 +288,39 @@ class CountdownBinding:
                                        game_detection_error=game_error,game_library_error=library_error)
             remaining=max(0,int(end_time-time.time()+.999))
             if not remaining:visible=False
+            # Keep the previous frame stream alive while preparing a replacement.
+            # The lease tolerates sequential HA request timeouts but never
+            # extends past the actual session deadline.
+            def lease():
+                return time.monotonic()+max(0,min(25,end_time-time.time()))
             with self.lock:
                 self.status.update(active=visible,seconds_remaining=remaining if visible else 0)
                 owner=self.state.get("owner","idle")
                 if visible and owner in ("idle","countdown"):
                     display_label=countdown_label(remaining)
-                    if (display_label!=last_label or resolved_mode!=last_mode
-                            or owner!="countdown" or cfg is not last_config):
-                        frames=render_frames(cfg,remaining,game_title,activity,mode=resolved_mode)
+                    needs_render=(display_label!=last_label or resolved_mode!=last_mode
+                                  or owner!="countdown" or cfg is not last_config)
+                    if owner=="countdown":
+                        self.state["expires"]=lease()
+                else:
+                    needs_render=False
+                    if not visible and owner=="countdown":
+                        self.state.update(frames=(),expires=0.,owner="idle")
+                        last_label=None
+                        last_mode=None
+                        last_config=None
+            if needs_render:
+                # Decode and composite GIFs outside the transport lock so the
+                # sender can maintain its heartbeat throughout artwork changes.
+                frames=render_frames(cfg,remaining,game_title,activity,mode=resolved_mode)
+                with self.lock:
+                    owner=self.state.get("owner","idle")
+                    if (owner in ("idle","countdown") and self.config is cfg
+                            and time.time()<end_time):
                         phase=self.state["start"] if owner=="countdown" and resolved_mode==last_mode and cfg is last_config else time.monotonic()
-                        self.state.update(frames=frames,fps=12.,
-                                          loop=True,start=phase,
-                                          expires=time.monotonic()+3,owner="countdown")
+                        self.state.update(frames=frames,fps=12.,loop=True,
+                                          start=phase,expires=lease(),owner="countdown")
                         last_label=display_label
                         last_mode=resolved_mode
                         last_config=cfg
-                    else:
-                        self.state["expires"]=time.monotonic()+3
-                elif not visible and owner=="countdown":
-                    self.state.update(frames=(),expires=0.,owner="idle")
-                    last_label=None
-                    last_mode=None
-                    last_config=None
             time.sleep(.15)
