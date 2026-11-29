@@ -39,6 +39,21 @@ def submit_scrobble(network, artist, title, timestamp, album=None, post=requests
             "artist": text("artist", artist), "title": text("track", title)}
 
 
+def submit_listenbrainz(token, artist, title, timestamp, album=None, post=requests.post):
+    metadata = {"artist_name": artist, "track_name": title,
+                "additional_info": {"media_player": "Vinyl Guardian", "submission_client": "Vinyl Guardian"}}
+    if album and album != "Unknown":
+        metadata["release_name"] = album
+    response = post("https://api.listenbrainz.org/1/submit-listens",
+                    headers={"Authorization": "Token " + token, "User-Agent": "VinylGuardian/1.0"},
+                    json={"listen_type": "single", "payload": [
+                        {"listened_at": int(timestamp), "track_metadata": metadata}]},
+                    timeout=15, allow_redirects=False)
+    if response.status_code != 200 or response.json().get("status") != "ok":
+        raise ValueError("ListenBrainz did not accept the submission")
+    return {"source": "vinyl", "timestamp": int(timestamp), "artist": artist, "title": title}
+
+
 class SourceReporter:
     def __init__(self, path, url, token, username, log=print):
         parsed = urlsplit(url)
