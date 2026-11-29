@@ -334,7 +334,8 @@ class SyncWorker:
                     playing = self.lb.playing_now()
                 else:
                     playing = self.client.recent(limit=1)["playing"]
-                    Importer(self.db, self.client, self.stop, self.progress).update(
+                    Importer(self.db, self.client, self.stop, self.progress,
+                             clock=lambda: min(time.time(), self.cutover) if self.cutover else time.time()).update(
                         self.config["reconcile_days"])
                 self.db.set_meta("now_playing", {"track": playing, "checked_at": now})
                 self.progress(phase="idle", error=None)
