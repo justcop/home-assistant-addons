@@ -513,7 +513,7 @@ function discovery(data) {
     data.current.plays && d.complete
       ? Math.round((d.plays / data.current.plays) * 100)
       : 0;
-  return `<section class="panel">${panelHead("Discovery & familiarity", "Artists first heard in your imported history")}<div class="insight-number">${d.complete ? `${pct}<span class="discovery-percentage">%</span>` : "—"}</div><p class="discovery-description">${d.complete ? "of plays were artists new to this period" : "Waiting for your complete history"}</p><div class="split-bar" role="img" aria-label="${pct}% new artist plays"><span class="panel-split-progress" style="--ratio:${pct}%"></span></div><div class="legend"><span>New ${d.complete ? number(d.plays) : "—"}</span><span>Familiar ${d.complete ? number(data.current.plays - d.plays) : "—"}</span></div><div class="insight-note">${d.complete ? `<strong>${number(d.artists)} artists</strong> first appear in this period. “New” refers to your available Last.fm history, not necessarily the first time you ever heard them.` : "This measure needs the full import so older favourites are not mistaken for discoveries."}</div></section>`;
+  return `<section class="panel">${panelHead("Discovery & familiarity", "Artists first heard in your imported history")}<div class="insight-number">${d.complete ? `${pct}<span class="discovery-percentage">%</span>` : "—"}</div><p class="discovery-description">${d.complete ? "of plays were artists new to this period" : "Waiting for your complete history"}</p><div class="split-bar" role="img" aria-label="${pct}% new artist plays"><span class="panel-split-progress" style="--ratio:${pct}%"></span></div><div class="legend"><span>New ${d.complete ? number(d.plays) : "—"}</span><span>Familiar ${d.complete ? number(data.current.plays - d.plays) : "—"}</span></div><div class="insight-note">${d.complete ? `<strong>${number(d.artists)} artists</strong> first appear in this period. “New” refers to your available listening history, not necessarily the first time you ever heard them.` : "This measure needs the full import so older favourites are not mistaken for discoveries."}</div></section>`;
 }
 function insightsStrip(data) {
   const g=data.grouping || {}, saved=(g.raw_songs||0)-(g.songs||0);
@@ -734,7 +734,7 @@ function rankTable(data, kind, settings = false) {
     </tr>`;
   }).join("");
   return `${filterChip()}${albumControls}<section class="panel table-panel">
-    <div class="table-head"><div><h2>Ranked ${esc(state.view)}</h2><small>${number(data.total)} results · ${state.mode==="raw"?"Original Last.fm entries":"Combined versions"}</small></div>
+    <div class="table-head"><div><h2>Ranked ${esc(state.view)}</h2><small>${number(data.total)} results · ${state.mode==="raw"?"Original listening entries":"Combined versions"}</small></div>
       <input id="search" aria-label="Search ${esc(state.view)}" type="search" placeholder="Search ${esc(state.view)}…" value="${esc(state.q)}"></div>
     <div class="table-wrap"><table><thead><tr><th>#</th><th>${heading}</th><th class="num">Scrobbles</th>
       ${album?'<th class="num">Est. listens</th>':""}
@@ -831,7 +831,7 @@ async function fetchStatus() {
   $("#connection").textContent = statusData.demo
     ? "Fictional demo"
     : statusData.configured
-      ? "Connected to Last.fm"
+      ? (statusData.listenbrainz_cutover && Date.now()/1000 >= statusData.listenbrainz_cutover ? "Connected to ListenBrainz" : "Connected to Last.fm")
       : "Not connected";
   $("#refresh").disabled = statusData.demo || !statusData.configured;
   $("#sync-label").textContent = statusData.demo
@@ -867,7 +867,7 @@ async function fetchStatus() {
   const playing = statusData.now_playing.track;
   $("#now-playing").hidden = !playing || state.source !== "all";
   $("#now-playing").innerHTML = playing
-    ? `<span class="playing-dot"></span><span><strong>Now playing</strong> ${esc(playing.title)} · ${esc(playing.artist)}</span><small>Reported by Last.fm at ${formatDate(statusData.now_playing.checked_at, { hour: "2-digit", minute: "2-digit" })}</small>`
+    ? `<span class="playing-dot"></span><span><strong>Now playing</strong> ${esc(playing.title)} · ${esc(playing.artist)}</span><small>Reported at ${formatDate(statusData.now_playing.checked_at, { hour: "2-digit", minute: "2-digit" })}</small>`
     : "";
   $("#banner").innerHTML = banner;
   $("#banner").hidden = !banner;

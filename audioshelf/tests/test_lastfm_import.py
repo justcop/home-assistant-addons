@@ -1,4 +1,4 @@
-"""Last.fm history is explicit opt-in, account-bound and safe for bulk selection."""
+"""ListenBrainz history is explicit opt-in, account-bound and safe for bulk selection."""
 import time
 from unittest.mock import Mock
 
@@ -13,22 +13,21 @@ def lastfm_transport(monkeypatch):
     calls = []
 
     def get(url, params, **kwargs):
-        assert url == 'https://ws.audioscrobbler.com/2.0/'
+        assert url.startswith('https://api.listenbrainz.org/1/')
         assert kwargs['allow_redirects'] is False
         calls.append(dict(params))
-        if params['method'] == 'user.getinfo':
-            return Mock(ok=True, status_code=200,
-                        json=lambda: {'user': {'name': params['user']}})
-        if params['method'] == 'user.gettopalbums':
+        if url.endswith('/user/Alice/listen-count'):
+            return Mock(ok=True, status_code=200, json=lambda: {'payload': {'count': 200}})
+        if url.endswith('/stats/user/Alice/release-groups'):
             rows = [
-                {'name': 'The Album', 'artist': {'name': 'The Artist'},
-                 'playcount': '150', 'mbid': ALBUM},
-                {'name': 'Unknown Album', 'artist': {'name': 'Unknown Artist'},
-                 'playcount': '20', 'mbid': ''},
-                {'name': 'The Album', 'artist': {'name': 'The Artist'},
-                 'playcount': '42', 'mbid': ALBUM}]
+                {'release_group_name': 'The Album', 'artist_name': 'The Artist',
+                 'listen_count': 150, 'release_group_mbid': ALBUM},
+                {'release_group_name': 'Unknown Album', 'artist_name': 'Unknown Artist',
+                 'listen_count': 20, 'release_group_mbid': ''},
+                {'release_group_name': 'The Album', 'artist_name': 'The Artist',
+                 'listen_count': 42, 'release_group_mbid': ALBUM}]
             return Mock(ok=True, status_code=200, json=lambda:
-                        {'topalbums': {'album': rows, '@attr': {'totalPages': '1'}}})
+                        {'payload': {'release_groups': rows, 'total_release_group_count': 3}})
         raise AssertionError('Unexpected external method')
 
     monkeypatch.setattr('app.lastfm_import.requests.get', get)
@@ -39,17 +38,15 @@ def test_lastfm_opt_in_credentials_public_history_and_exact_selection(applicatio
     calls = lastfm_transport(monkeypatch)
     status = client.get('/api/lastfm/status').json
     assert status['connected'] is False
-    assert post(client, '/api/lastfm/connect', {'username': 'Alice',
-             'api_key': 'bad'}).status_code == 400
+    assert post(client, '/api/lastfm/connect', {'username': ''}).status_code == 400
     assert not calls
-    config = post(client, '/api/lastfm/connect', {'username': 'Alice',
-                  'api_key': 'A' * 32})
+    config = post(client, '/api/lastfm/connect', {'username': 'Alice'})
     assert config.status_code == 200
     assert config.json['username'] == 'Alice'
     assert 'api_key' not in str(config.json)
     assert client.get('/api/lastfm/status').json['connected'] is True
     result = client.get('/api/lastfm/albums?period=overall').json
-    assert result['total'] == 2  # Last.fm versions/scrobbles collapse by album identity
+    assert result['total'] == 2  # ListenBrainz versions/scrobbles collapse by album identity
     assert result['albums'][0]['plays'] == 150
     assert result['albums'][0]['on_shelf'] is False
     assert client.get('/api/lastfm/albums?period=2030').status_code == 400
@@ -57,13 +54,12 @@ def test_lastfm_opt_in_credentials_public_history_and_exact_selection(applicatio
                 'ids': ['malicious']}).status_code == 409
     assert post(client, '/api/lastfm/import', {'period': 'overall',
                 'ids': ['malicious'] * 251}).status_code == 400
-    assert all(call['api_key'] == 'a' * 32 for call in calls)
+    assert calls[1] == {'range': 'all_time', 'count': 100, 'offset': 0}
 
 
 def test_import_adds_existing_group_without_duplicates_and_reports_skips(application, client, monkeypatch):
     lastfm_transport(monkeypatch)
-    assert post(client, '/api/lastfm/connect', {'username': 'Alice',
-                    'api_key': 'b' * 32}).status_code == 200
+    assert post(client, '/api/lastfm/connect', {'username': 'Alice'}).status_code == 200
     musicbrainz = application.extensions['musicbrainz']
     seen = []
 
@@ -75,7 +71,7 @@ def test_import_adds_existing_group_without_duplicates_and_reports_skips(applica
     monkeypatch.setattr(musicbrainz, 'ensure_group', ensure_group)
     monkeypatch.setattr(musicbrainz, 'ensure_tracks',
                         lambda group_id: (_ for _ in ()).throw(AssertionError(
-                            'Last.fm import must not persist an unverified MusicBrainz edition')))
+                            'ListenBrainz import must not persist an unverified MusicBrainz edition')))
     monkeypatch.setattr(musicbrainz, 'search', lambda query, kind, album_artist=None: [])
     albums = client.get('/api/lastfm/albums').json['albums']
     selected = [a['id'] for a in albums]
@@ -130,10 +126,10 @@ def test_lastfm_import_separated_per_collection(application, tmp_path, monkeypat
     first = application.extensions['store']
     second = Store(tmp_path / 'other', tmp_path / 'other-cache')
     caller = LastFmImporter()
-    first.set_setting('lastfm_account', {'username': 'Alice', 'api_key': 'a'*32})
+    first.set_setting('listenbrainz_account', {'username': 'Alice'})
     assert caller.status(first, 'owner')['connected']
     assert caller.status(second, 'another')['connected'] is False
-    assert second.setting('lastfm_account') is None
+    assert second.setting('listenbrainz_account') is None
     assert caller.status(first, 'owner')['username'] == 'Alice'
     assert 'api_key' not in str(caller.status(first, 'owner'))
 

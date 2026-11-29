@@ -12,6 +12,8 @@ options:
   listening_analytics_url: ''
   listening_analytics_token: ''
   recording_directory: /share/vinyl_guardian
+  listenbrainz_token: ''
+  listenbrainz_cutover: 0
   lastfm_username: ''
   lastfm_password: ''
   lastfm_api_key: ''
@@ -49,6 +51,8 @@ schema:
   listening_analytics_url: str?
   listening_analytics_token: password?
   recording_directory: str
+  listenbrainz_token: password?
+  listenbrainz_cutover: int(0,)
   lastfm_username: str?
   lastfm_password: password?
   lastfm_api_key: str?
@@ -87,6 +91,7 @@ map:
 - media:rw
 audio: true
 hassio_api: true
+homeassistant_api: true
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:record-circle

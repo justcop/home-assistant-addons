@@ -44,6 +44,9 @@ from .gig_insights import (
 DEFAULTS = {
     "username": "",
     "api_key": "",
+    "listenbrainz_username": "",
+    "listenbrainz_token": "",
+    "listenbrainz_cutover": 0,
     "timezone": "Europe/London",
     "sync_interval_seconds": 300,
     "reconcile_days": 7,
@@ -72,6 +75,14 @@ def validate_config(config):
             config[key] = ""
     config["username"] = str(config["username"]).strip()
     config["api_key"] = str(config["api_key"]).strip()
+    for key in ("listenbrainz_username", "listenbrainz_token"):
+        config[key] = str(config.get(key) or "").strip()
+    try:
+        config["listenbrainz_cutover"] = int(config.get("listenbrainz_cutover") or 0)
+    except (ValueError, TypeError):
+        raise ConfigurationError("ListenBrainz cutover must be a Unix timestamp") from None
+    if config["listenbrainz_cutover"] < 0 or (config["listenbrainz_cutover"] and not config["listenbrainz_username"]):
+        raise ConfigurationError("Configure a ListenBrainz username and positive cutover timestamp together")
     config["setlistfm_user_id"] = str(config.get("setlistfm_user_id") or "").strip()
     if len(config["setlistfm_user_id"]) > 128 or not re.fullmatch(r"[A-Za-z0-9_.:-]*", config["setlistfm_user_id"]):
         raise ConfigurationError("setlistfm_user_id must be a valid setlist.fm username")
@@ -183,16 +194,19 @@ def create_app(data_dir="/data", config=None, development=False, start_worker=Tr
     csrf = secrets.token_urlsafe(32)
     account = hashlib.sha256(config["username"].casefold().encode()).hexdigest()[:24]
     database = Database(Path(data_dir) / f"listening-{account}.sqlite3")
+    previous_cutover = database.meta("listenbrainz_cutover")
+    if previous_cutover and previous_cutover != config["listenbrainz_cutover"]:
+        raise ConfigurationError("The recorded ListenBrainz cutover cannot be changed")
     worker = SyncWorker(database, config)
     gig_store = GigStore(database, config)
     gig_worker = GigWorker(gig_store)
     app.extensions["gig_worker"] = gig_worker
     app.extensions["database"] = database
     app.extensions["sync_worker"] = worker
-    artwork_worker = ArtworkWorker(config["api_key"], enabled=start_worker and config["artwork_lookups"])
+    artwork_worker = ArtworkWorker("" if config["listenbrainz_cutover"] else config["api_key"], enabled=start_worker and config["artwork_lookups"])
     app.extensions["artwork_worker"] = artwork_worker
     tracklist_worker = TracklistWorker(enabled=start_worker and not config["demo_mode"],
-                                       api_key=config["api_key"])
+                                       api_key="" if config["listenbrainz_cutover"] else config["api_key"])
     app.extensions["tracklist_worker"] = tracklist_worker
     release_worker = ReleaseYearWorker(enabled=start_worker and not config["demo_mode"])
     app.extensions["release_year_worker"] = release_worker
@@ -583,7 +597,8 @@ self.addEventListener('fetch', event => {
                     "SELECT COUNT(*) FROM source_reports"
                 ).fetchone()[0],
                 demo=is_demo(),
-                configured=bool(config["username"] and config["api_key"]),
+                configured=bool(config["username"] and (config["api_key"] or config["listenbrainz_username"])),
+                listenbrainz_cutover=config["listenbrainz_cutover"],
                 username="Demo listener" if is_demo() else config["username"],
                 timezone=str(tz),
                 counts=counts,
@@ -800,8 +815,8 @@ self.addEventListener('fetch', event => {
 
     @app.post("/api/sync")
     def sync():
-        if is_demo() or not config["username"] or not config["api_key"]:
-            raise ValueError("Enter your Last.fm details in add-on configuration first")
+        if is_demo() or not config["username"] or not (config["api_key"] or config["listenbrainz_username"]):
+            raise ValueError("Enter your listening provider details in add-on configuration first")
         worker.wake.set()
         return jsonify(
             ok=True,

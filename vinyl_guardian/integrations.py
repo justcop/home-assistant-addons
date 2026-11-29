@@ -12,7 +12,11 @@ import pylast
 from shazamio import Shazam
 from config import *
 from track_reasoning import identity_key
-from source_reporting import SourceReporter, submit_scrobble
+from source_reporting import SourceReporter, submit_scrobble, submit_listenbrainz, ListenBrainzAlerts, ListenBrainzAuthError
+
+LB_TOKEN = str(config.get('listenbrainz_token') or '')
+LB_CUTOVER = int(config.get('listenbrainz_cutover') or 0)
+lb_alerts = ListenBrainzAlerts('/data/listenbrainz-alert.json', log=log) if LB_CUTOVER else None
 
 
 # --- LAST.FM SETUP ---
@@ -43,11 +47,33 @@ if config.get("listening_analytics_url") and config.get("listening_analytics_tok
 
 
 def lastfm_enabled():
-    return lastfm_network is not None
+    return lastfm_network is not None or bool(globals().get('LB_CUTOVER'))
 
 
 def scrobble_to_lastfm(artist, title, start_timestamp, album=None):
-    """Attempt one Last.fm delivery and report success to the retry queue."""
+    """Route by track start timestamp, not retry time; preserve source reporting."""
+    if globals().get("LB_CUTOVER", 0) and start_timestamp >= LB_CUTOVER:
+        if not LB_TOKEN:
+            log("ListenBrainz token missing; listen remains queued.")
+            if lb_alerts:
+                lb_alerts.failure(immediate=True)
+            return False
+        try:
+            report = submit_listenbrainz(LB_TOKEN, artist, title, start_timestamp, album)
+        except Exception as exc:
+            log(f"ListenBrainz submission failed ({type(exc).__name__}).")
+            if lb_alerts:
+                lb_alerts.failure(immediate=isinstance(exc, ListenBrainzAuthError))
+            return False
+        log(f"Successfully submitted to ListenBrainz: {title} by {artist}")
+        if lb_alerts:
+            lb_alerts.success()
+        if source_reporter:
+            try:
+                source_reporter.enqueue(report)
+            except Exception as exc:
+                log(f"Could not queue vinyl attribution ({type(exc).__name__}).")
+        return True
     if not lastfm_network:
         return False
     try:
@@ -124,7 +150,7 @@ def _duration_from_rows(rows, title, artist, album=None, provider=None):
 
 
 def _lastfm_track_duration(title, artist, album=None):
-    if not LFM_KEY:
+    if not LFM_KEY or (globals().get("LB_CUTOVER", 0) and time.time() >= LB_CUTOVER):
         log(f"🔎 Duration Last.fm skipped for {title} - {artist}: no API key configured.")
         return 0.0
     response = None
