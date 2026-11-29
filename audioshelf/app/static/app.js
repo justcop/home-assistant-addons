@@ -827,12 +827,12 @@ async function accountSettings(){
   showModal(`<h2>AudioShelf accounts</h2><p>Every account has a separate library, Spotify connection, artwork and settings. Disabling an account revokes access and keeps its collection.</p><h3>Create account</h3><form data-account-form data-operation="create">${reauthFields()}<label>Username<input name="username" autocomplete="off" maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\\-]{0,31}" required></label><label>New account password<input type="password" name="new_password" autocomplete="new-password" minlength="12" required></label><button class="primary">Create account</button></form>${result.accounts.map(account=>`<section class="settings-block"><h3>${escapeHtml(account.username)}</h3>${account.id==='owner'?'<p>The existing library and Spotify connection belong to owner. Its password is set in Home Assistant configuration.</p>':`<p>${account.disabled?'Disabled':'Enabled'}</p><form data-account-form data-operation="status" data-id="${escapeHtml(account.id)}" data-disabled="${account.disabled?'false':'true'}">${reauthFields()}<button class="secondary">${account.disabled?'Enable':'Disable'} account</button></form><form data-account-form data-operation="reset" data-id="${escapeHtml(account.id)}">${reauthFields()}<label>Replacement password<input type="password" name="new_password" autocomplete="new-password" minlength="12" required></label><label class="check-option"><input type="checkbox" name="reset_two_factor"> Also reset this account’s authenticator and recovery codes</label><p class="muted">Changing the password signs this account out on every device.</p><button class="secondary">Reset password</button></form>`}</section>`).join('')}`);
 }
 
-/* Opt-in Last.fm album import. The server verifies every MusicBrainz identity
+/* Opt-in ListenBrainz album import. The server verifies every MusicBrainz identity
    and keeps the import running independently of this page or Android WebView. */
 let spotifyMatchingPolling=false, spotifyMatchingPollTimer=null;
 function spotifyMatchingSettings(){
   return '<section class="settings-block"><h2>Background Spotify matching</h2>'+
-    '<p>Unmatched shelf albums are checked on the server, including those imported from Last.fm. Only completely verified tracks are automatically saved; you still review the original tracklist before playback. Manual choices remain untouched.</p>'+
+    '<p>Unmatched shelf albums are checked on the server, including those imported from ListenBrainz. Only completely verified tracks are automatically saved; you still review the original tracklist before playback. Manual choices remain untouched.</p>'+
     '<p id="spotify-matching-status" role="status" aria-live="polite">Checking Spotify matching…</p>'+
     '<div class="actions"><button class="secondary" data-action="spotify-matching-retry">Retry all unmatched albums</button>'+
     '<button class="secondary" data-action="spotify-matching-copy">Copy full failure report</button></div>'+
@@ -927,7 +927,7 @@ async function copyEditionAudit(){
   showModal('<h2>Original album integrity report</h2><p>Select and copy the results.</p>'+
     '<textarea readonly rows="16" style="width:100%;max-height:65vh">'+escapeHtml(result.text)+'</textarea>');
 }
-function lastfmSettings(){return '<section class="settings-block"><h2>Last.fm import</h2><p>Fill your shelf from albums you already listen to, ranked by Last.fm plays. Review hundreds at once; existing records are skipped.</p><div id="lastfm-settings" aria-live="polite">Checking Last.fm connection…</div></section>';}
+function lastfmSettings(){return '<section class="settings-block"><h2>ListenBrainz import</h2><p>Fill your shelf from albums you already listen to, ranked by ListenBrainz plays. Review hundreds at once; existing records are skipped.</p><div id="lastfm-settings" aria-live="polite">Checking ListenBrainz connection…</div></section>';}
 function lastfmJobSummary(job){
   if(!job)return '';
   const done=Number(job.processed||0),total=Number(job.total||0);
@@ -943,15 +943,15 @@ async function loadLastfmSettings(){
     const result=await api('lastfm/status');
     if(!element.isConnected)return;
     element.innerHTML=result.connected?
-      '<p>Connected to <strong>'+escapeHtml(result.username)+'</strong>. Last.fm will not change your scrobbles.</p>'+
+      '<p>Connected to <strong>'+escapeHtml(result.username)+'</strong>. ListenBrainz will not change your scrobbles.</p>'+
       '<div class="actions"><button class="primary" data-action="lastfm-browse">Choose albums to add</button><button class="secondary" data-action="lastfm-reconnect">Change connection</button><button class="quiet" data-action="lastfm-disconnect">Disconnect</button></div>':
-      '<form id="lastfm-connect-form"><label>Last.fm username<input name="username" autocomplete="username" maxlength="32" required></label>'+
-      '<label>Last.fm API key<input name="api_key" autocomplete="off" maxlength="32" minlength="32" spellcheck="false" required></label>'+
-      '<p class="muted">Use your own Last.fm API key (or the one used by Listening Analytics). Public listening history needs a key but not your Last.fm password. Your key stays on your AudioShelf server and is never returned to the browser.</p>'+
-      '<button class="primary">Connect Last.fm</button></form>';
+      '<form id="lastfm-connect-form"><label>ListenBrainz username<input name="username" autocomplete="username" maxlength="128" required></label>'+
+      ''+
+      '<p class="muted">Enter your public ListenBrainz username. No API key is needed to browse album statistics.</p>'+
+      '<button class="primary">Connect ListenBrainz</button></form>';
     if(result.job)element.insertAdjacentHTML('beforeend','<div class="lastfm-progress">'+lastfmJobSummary(result.job)+'</div>');
     if(result.job?.state==='running')pollLastfm();
-  }catch(error){element.textContent='Could not load Last.fm settings: '+error.message;}
+  }catch(error){element.textContent='Could not load ListenBrainz settings: '+error.message;}
 }
 function lastfmVisible(){return lastfmRows.filter(row=>!lastfmFilter||(row.artist+' '+row.title).toLowerCase().includes(lastfmFilter.toLowerCase()));}
 function updateLastfmList(){
@@ -966,7 +966,7 @@ function updateLastfmList(){
 }
 async function openLastfmBrowse(period='overall'){
   lastfmPeriod=period;lastfmFilter='';
-  showModal('<h2>Import your Last.fm albums</h2><p>Loading listening history…</p>');
+  showModal('<h2>Import your ListenBrainz albums</h2><p>Loading listening history…</p>');
   const response=await api('lastfm/albums?period='+encodeURIComponent(period));
   lastfmRows=response.albums;
   lastfmSelected=new Set(lastfmRows.filter(a=>!a.on_shelf).slice(0,100).map(a=>a.id));
@@ -1382,8 +1382,8 @@ document.addEventListener('submit',async event=>{
   try {
     const data=new FormData(form);
     if(form.id==='lastfm-connect-form'){
-      await api('lastfm/connect','POST',{username:String(data.get('username')).trim(),api_key:String(data.get('api_key')).trim()});
-      await loadLastfmSettings();toast('Last.fm connected.');return;
+      await api('lastfm/connect','POST',{username:String(data.get('username')).trim()});
+      await loadLastfmSettings();toast('ListenBrainz connected.');return;
     }
     if(form.matches('[data-account-form]')){
       const body={password:data.get('password')||'',code:data.get('code')||''};
@@ -1622,9 +1622,9 @@ document.addEventListener('click',async event=>{
     }
     if(action==='lastfm-reconnect'){
       const panel=document.querySelector('#lastfm-settings');if(panel)panel.innerHTML=
-      '<form id="lastfm-connect-form"><label>Last.fm username<input name="username" maxlength="32" required></label><label>Last.fm API key<input name="api_key" minlength="32" maxlength="32" required></label><button class="primary">Connect Last.fm</button></form>';
+      '<form id="lastfm-connect-form"><label>ListenBrainz username<input name="username" maxlength="128" required></label><button class="primary">Connect ListenBrainz</button></form>';
     }
-    if(action==='lastfm-disconnect'){if(confirm('Disconnect Last.fm? Albums already on your shelf will stay.')){await api('lastfm/disconnect','POST');await loadLastfmSettings();}}
+    if(action==='lastfm-disconnect'){if(confirm('Disconnect ListenBrainz? Albums already on your shelf will stay.')){await api('lastfm/disconnect','POST');await loadLastfmSettings();}}
     if(action==='lastfm-browse')await openLastfmBrowse(lastfmPeriod);
     if(action==='lastfm-pick'){lastfmSelected=new Set(lastfmVisible().filter(a=>!a.on_shelf).slice(0,Number(button.dataset.count)).map(a=>a.id));updateLastfmList();}
     if(action==='lastfm-import'){
