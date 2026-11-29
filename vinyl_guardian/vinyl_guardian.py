@@ -22,6 +22,7 @@ from integrations import (
     get_expected_next_track,
     lastfm_enabled,
     scrobble_to_lastfm,
+    lb_alerts,
     log,
 )
 from calibration import run_calibration
@@ -719,7 +720,7 @@ def _on_scrobble_retry(row):
     if mqtt_client.is_connected() and is_current:
         mqtt_client.publish(
             "vinyl_guardian/scrobble_status",
-            f"Last.fm retry queued · attempt {attempts + 1} ⏳",
+            ("ListenBrainz failed — check token and connection; listen queued" if lb_alerts and lb_alerts.active else f"Scrobble retry queued · attempt {attempts + 1} ⏳"),
             retain=True,
         )
 
@@ -736,11 +737,11 @@ def initialise_scrobble_dispatcher():
     )
     if lastfm_enabled():
         log(
-            f"🎵 Last.fm delivery queue ready "
+            f"🎵 Scrobble delivery queue ready "
             f"({scrobble_dispatcher.pending_count} pending)."
         )
     else:
-        log("ℹ️ Last.fm not configured; scrobble delivery queue disabled.")
+        log("ℹ️ Listening provider not configured; scrobble delivery queue disabled.")
 
 
 def _send_scrobble(track, mark_current=False):
@@ -2146,9 +2147,9 @@ def listen_and_identify():
                         elif scrobble_fired:
                             attempts = int(current_track.get("scrobble_retry_attempts", 0))
                             scrob_str = (
-                                f"Queued for Last.fm · retry {attempts + 1} ⏳"
+                                f"Queued for listening provider · retry {attempts + 1} ⏳"
                                 if attempts
-                                else "Queued for Last.fm ⏳"
+                                else "Scrobble queued ⏳"
                             )
                         else:
                             current_silence_sec = silence_sleep * (CHUNK / RATE)
