@@ -10,7 +10,7 @@ import urllib.request
 from collections import Counter
 
 from .db import identity
-from .listenbrainz import ListenBrainz, CutoverImporter
+from .listenbrainz import ListenBrainz, CutoverImporter, ListenBrainzError
 
 
 class SyncError(Exception):
@@ -324,6 +324,11 @@ class SyncWorker:
                 self.progress(error=None)
                 now = int(time.time())
                 if self.cutover and now >= self.cutover:
+                    if not self.db.meta("listenbrainz_cutover") and self.db.meta("watermark", 0) < self.cutover:
+                        if not self.config["api_key"] or not self.db.meta("import", {}).get("complete"):
+                            raise ListenBrainzError("Final historical sync required before cutover.")
+                        # Final bounded catch-up only; never request post-cutover history from Last.fm.
+                        Importer(self.db, self.client, self.stop, self.progress, clock=lambda: self.cutover).update(self.config["reconcile_days"])
                     CutoverImporter(self.db, self.lb, self.cutover, self.stop, self.progress).update(
                         self.config["reconcile_days"], now)
                     playing = self.lb.playing_now()
@@ -335,7 +340,7 @@ class SyncWorker:
                 self.progress(phase="idle", error=None)
             except Cancelled:
                 break
-            except SyncError as exc:
+            except (SyncError, ListenBrainzError) as exc:
                 self.progress(phase="error", error=str(exc))
             except Exception:
                 # Never stringify third-party exceptions: URLs may contain API keys.
