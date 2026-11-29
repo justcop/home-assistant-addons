@@ -4,6 +4,12 @@ configuration:
     description: Absolute folder for WAVs, datasets and experiment recordings. Use a mounted external
       drive under /media, for example /media/recordings/vinyl_guardian. The parent folder must already
       exist and be writable. Existing recordings are not moved automatically. WAVs, datasets and experiments use the configured recording folder; small calibration profiles and detector state remain under /share/vinyl_guardian for backups.
+  listenbrainz_token:
+    name: ListenBrainz user token
+    description: Token from ListenBrainz settings; used for vinyl listens from the cutover.
+  listenbrainz_cutover:
+    name: ListenBrainz cutover (Unix seconds)
+    description: Use the same timestamp as Listening Analytics. Zero retains the legacy provider.
   lastfm_username:
     name: Last.fm username
     description: Account to scrobble identified music to.
