@@ -49,3 +49,17 @@ def test_reporter_rejects_credential_urls(tmp_path):
     for url in ("file:///tmp/secret", "http://user:password@host", "http://host?token=secret"):
         with pytest.raises(ValueError):
             SourceReporter(tmp_path / "pending.sqlite3", url, "token", "Justin")
+
+
+def test_listenbrainz_submission():
+    from source_reporting import submit_listenbrainz
+    from unittest.mock import Mock
+    post = Mock(return_value=Mock(status_code=200, json=lambda: {"status": "ok"}))
+    result = submit_listenbrainz("test-token", "Artist", "Song", 1234, "Album", post=post)
+    assert result == {"source": "vinyl", "timestamp": 1234, "artist": "Artist", "title": "Song"}
+    args, kwargs = post.call_args
+    assert args[0] == "https://api.listenbrainz.org/1/submit-listens"
+    assert kwargs["headers"]["Authorization"] == "Token test-token"
+    assert kwargs["json"]["payload"][0]["listened_at"] == 1234
+    assert kwargs["json"]["payload"][0]["track_metadata"]["release_name"] == "Album"
+    assert kwargs["allow_redirects"] is False
