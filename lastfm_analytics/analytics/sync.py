@@ -10,6 +10,7 @@ import urllib.request
 from collections import Counter
 
 from .db import identity
+from .listenbrainz import ListenBrainz, CutoverImporter
 
 
 class SyncError(Exception):
@@ -293,6 +294,8 @@ class SyncWorker:
         self.state = {"phase": "ready", "error": None}
         self.thread = None
         self.client = LastFM(config["username"], config["api_key"], self.stop)
+        self.cutover = config.get("listenbrainz_cutover", 0)
+        self.lb = ListenBrainz(config.get("listenbrainz_username", ""), config.get("listenbrainz_token", ""), self.stop) if self.cutover else None
 
     def progress(self, **kwargs):
         with self.lock:
@@ -305,7 +308,7 @@ class SyncWorker:
     def start(self):
         if (
             not self.config["username"]
-            or not self.config["api_key"]
+            or (not self.config["api_key"] and not (self.lb and self.lb.username))
             or self.config["demo_mode"]
         ):
             self.progress(phase="demo" if self.config["demo_mode"] else "setup")
@@ -319,15 +322,16 @@ class SyncWorker:
             started = time.monotonic()
             try:
                 self.progress(error=None)
-                # This unbounded recent request is the only source for now playing.
-                recent = self.client.recent(limit=1)
-                self.db.set_meta(
-                    "now_playing",
-                    {"track": recent["playing"], "checked_at": int(time.time())},
-                )
-                Importer(self.db, self.client, self.stop, self.progress).update(
-                    self.config["reconcile_days"]
-                )
+                now = int(time.time())
+                if self.cutover and now >= self.cutover:
+                    CutoverImporter(self.db, self.lb, self.cutover, self.stop, self.progress).update(
+                        self.config["reconcile_days"], now)
+                    playing = self.lb.playing_now()
+                else:
+                    playing = self.client.recent(limit=1)["playing"]
+                    Importer(self.db, self.client, self.stop, self.progress).update(
+                        self.config["reconcile_days"])
+                self.db.set_meta("now_playing", {"track": playing, "checked_at": now})
                 self.progress(phase="idle", error=None)
             except Cancelled:
                 break
