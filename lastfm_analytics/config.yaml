@@ -29,6 +29,9 @@ options:
   source_api_token: ''
   username: ''
   api_key: ''
+  listenbrainz_username: ''
+  listenbrainz_token: ''
+  listenbrainz_cutover: 0
   timezone: Europe/London
   sync_interval_seconds: 300
   reconcile_days: 7
@@ -46,6 +49,9 @@ schema:
   source_api_token: password?
   username: str?
   api_key: password?
+  listenbrainz_username: str?
+  listenbrainz_token: password?
+  listenbrainz_cutover: int(0,)
   timezone: str
   sync_interval_seconds: int(60,86400)
   reconcile_days: int(2,90)
