@@ -12,10 +12,11 @@ import pylast
 from shazamio import Shazam
 from config import *
 from track_reasoning import identity_key
-from source_reporting import SourceReporter, submit_scrobble, submit_listenbrainz
+from source_reporting import SourceReporter, submit_scrobble, submit_listenbrainz, ListenBrainzAlerts, ListenBrainzAuthError
 
 LB_TOKEN = str(config.get('listenbrainz_token') or '')
 LB_CUTOVER = int(config.get('listenbrainz_cutover') or 0)
+lb_alerts = ListenBrainzAlerts('/data/listenbrainz-alert.json', log=log) if LB_CUTOVER else None
 
 
 # --- LAST.FM SETUP ---
@@ -46,7 +47,7 @@ if config.get("listening_analytics_url") and config.get("listening_analytics_tok
 
 
 def lastfm_enabled():
-    return lastfm_network is not None or bool(globals().get('LB_CUTOVER') and globals().get('LB_TOKEN'))
+    return lastfm_network is not None or bool(globals().get('LB_CUTOVER'))
 
 
 def scrobble_to_lastfm(artist, title, start_timestamp, album=None):
@@ -54,13 +55,19 @@ def scrobble_to_lastfm(artist, title, start_timestamp, album=None):
     if globals().get("LB_CUTOVER", 0) and start_timestamp >= LB_CUTOVER:
         if not LB_TOKEN:
             log("ListenBrainz token missing; listen remains queued.")
+            if lb_alerts:
+                lb_alerts.failure(immediate=True)
             return False
         try:
             report = submit_listenbrainz(LB_TOKEN, artist, title, start_timestamp, album)
         except Exception as exc:
             log(f"ListenBrainz submission failed ({type(exc).__name__}).")
+            if lb_alerts:
+                lb_alerts.failure(immediate=isinstance(exc, ListenBrainzAuthError))
             return False
         log(f"Successfully submitted to ListenBrainz: {title} by {artist}")
+        if lb_alerts:
+            lb_alerts.success()
         if source_reporter:
             try:
                 source_reporter.enqueue(report)
