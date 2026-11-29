@@ -63,3 +63,49 @@ def test_listenbrainz_submission():
     assert kwargs["json"]["payload"][0]["listened_at"] == 1234
     assert kwargs["json"]["payload"][0]["track_metadata"]["release_name"] == "Album"
     assert kwargs["allow_redirects"] is False
+
+
+def test_listenbrainz_alert_threshold_dedup_and_recovery(tmp_path):
+    from source_reporting import ListenBrainzAlerts
+    from unittest.mock import Mock
+    post = Mock(return_value=Mock(status_code=200))
+    path = tmp_path / "alert.json"
+    alerts = ListenBrainzAlerts(path, post=post, token="ha-test")
+    alerts.failure()
+    alerts.failure()
+    post.assert_not_called()
+    alerts.failure()
+    assert alerts.active and post.call_count == 1
+    assert post.call_args.args[0].endswith("/create")
+    assert post.call_args.kwargs["json"]["notification_id"] == alerts.ID
+    alerts = ListenBrainzAlerts(path, post=post, token="ha-test")
+    alerts.failure()
+    assert post.call_count == 1
+    alerts.success()
+    assert not alerts.active and alerts.failures == 0
+    assert post.call_count == 2
+    assert post.call_args.args[0].endswith("/dismiss")
+
+
+def test_listenbrainz_alert_retries_after_ha_unavailable(tmp_path):
+    from source_reporting import ListenBrainzAlerts
+    from unittest.mock import Mock
+    post = Mock(side_effect=[OSError("unavailable"), Mock(status_code=200), Mock(status_code=200)])
+    path = tmp_path / "alert.json"
+    alerts = ListenBrainzAlerts(path, post=post, token="ha-test")
+    alerts.failure(immediate=True)
+    assert alerts.pending == "create"
+    alerts = ListenBrainzAlerts(path, post=post, token="ha-test")
+    alerts.failure()
+    assert alerts.pending is None and alerts.active
+    alerts.success()
+    assert post.call_count == 3
+
+
+def test_listenbrainz_auth_error_is_actionable():
+    from source_reporting import submit_listenbrainz, ListenBrainzAuthError
+    from unittest.mock import Mock
+    import pytest
+    post = Mock(return_value=Mock(status_code=401))
+    with pytest.raises(ListenBrainzAuthError, match="rejected the user token"):
+        submit_listenbrainz("invalid", "Artist", "Song", 1234, post=post)
