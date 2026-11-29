@@ -26,6 +26,15 @@ configuration:
   artwork_lookups:
     name: External artwork lookups
     description: Allow metadata requests to Last.fm, TheAudioDB and Deezer and images from their CDNs. Turn off to disable external artwork and artist photos.
+  listenbrainz_username:
+    name: ListenBrainz username
+    description: Keep the existing legacy username unchanged to retain the database.
+  listenbrainz_token:
+    name: ListenBrainz token
+    description: Optional for reading public listens; improves API rate limits.
+  listenbrainz_cutover:
+    name: ListenBrainz cutover (Unix seconds)
+    description: Zero retains the legacy provider. A positive timestamp selects ListenBrainz on and after that instant.
   source_api_token:
     name: Vinyl Guardian connection token
     description: Set a long random token and copy it to Vinyl Guardian. Only source reports can use this token, not your browser or listening-history APIs.
