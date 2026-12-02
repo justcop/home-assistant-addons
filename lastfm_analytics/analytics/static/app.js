@@ -28,7 +28,7 @@ const views = [
 const state = {
   view: views.includes(initial.get("view")) ? initial.get("view") : "overview",
   period: initial.get("period") || "all",
-  source: ["vinyl", "unknown"].includes(initial.get("source")) ? initial.get("source") : "all",
+  source: ["vinyl", "spotify", "unknown"].includes(initial.get("source")) ? initial.get("source") : "all",
   mode: (initial.get("mode") || savedMode) === "raw" ? "raw" : "merged",
   start: initial.get("start") || "",
   end: initial.get("end") || "",
@@ -754,7 +754,7 @@ function historyHTML(data) {
       lastDay = day;
       return (
         head +
-        `<tr><td>${formatDate(r.ts, { hour: "2-digit", minute: "2-digit", timeZoneName: "short" })}</td><td class="name-cell"><button class="text-button" data-detail="song" data-id="${state.mode === "raw" ? r.song_id : r.song_group}"><strong>${esc(state.mode === "raw" ? r.title : r.song_name)}</strong></button>${r.title !== r.song_name && state.mode !== "raw" ? `<small>Scrobbled as ${esc(r.title)}</small>` : ""}</td><td><button class="text-button" data-detail="artist" data-id="${esc(r.artist_key)}">${esc(r.artist)}</button>${r.source === "vinyl" ? "<small>Vinyl</small>" : ""}</td><td>${r.album_id ? `<button class="text-button" data-detail="album" data-id="${state.mode === "raw" ? r.album_id : r.album_group}">${esc(state.mode === "raw" ? r.album : r.album_name)}</button>` : "<small>No album supplied</small>"}</td></tr>`
+        `<tr><td>${formatDate(r.ts, { hour: "2-digit", minute: "2-digit", timeZoneName: "short" })}</td><td class="name-cell"><button class="text-button" data-detail="song" data-id="${state.mode === "raw" ? r.song_id : r.song_group}"><strong>${esc(state.mode === "raw" ? r.title : r.song_name)}</strong></button>${r.title !== r.song_name && state.mode !== "raw" ? `<small>Scrobbled as ${esc(r.title)}</small>` : ""}</td><td><button class="text-button" data-detail="artist" data-id="${esc(r.artist_key)}">${esc(r.artist)}</button>${r.source === "vinyl" ? "<small>Vinyl</small>" : r.source === "spotify" ? "<small>Spotify</small>" : ""}</td><td>${r.album_id ? `<button class="text-button" data-detail="album" data-id="${state.mode === "raw" ? r.album_id : r.album_group}">${esc(state.mode === "raw" ? r.album : r.album_name)}</button>` : "<small>No album supplied</small>"}</td></tr>`
       );
     })
     .join("");
@@ -940,7 +940,7 @@ async function load({historyMode = "push"} = {}) {
   $("#content").setAttribute("aria-busy", "true");
   $("#loading-status").hidden = false;
   $("#page-title").textContent = titles[state.view][0];
-  $("#page-description").textContent = titles[state.view][1] + (state.source === "vinyl" ? " Showing confirmed vinyl scrobbles." : state.source === "unknown" ? " Showing scrobbles without confirmed attribution." : "");
+  $("#page-description").textContent = titles[state.view][1] + (state.source === "vinyl" ? " Showing confirmed vinyl scrobbles." : state.source === "spotify" ? " Showing confirmed Spotify scrobbles." : state.source === "unknown" ? " Showing scrobbles without confirmed attribution." : "");
   $("#nav-more").setAttribute("aria-current", ["gigs","history","release-years","settings"].includes(state.view) ? "page" : "false");
   document.querySelectorAll("[data-view]").forEach((b) => {
     if (b.closest("nav") || b.classList.contains("settings-nav"))

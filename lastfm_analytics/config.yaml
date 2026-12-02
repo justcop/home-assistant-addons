@@ -1,7 +1,7 @@
 name: Listening Analytics
 version: 0.2.41
 slug: lastfm_analytics
-description: A clear, local view of your Last.fm listening, with reversible song and
+description: A clear, local view of your listening history, with reversible song and
   album grouping.
 url: https://github.com/justcop/home-assistant-addons/tree/main/lastfm_analytics
 arch:
@@ -27,8 +27,6 @@ watchdog: http://[HOST]:8099/health
 options:
   audioshelf_url: ''
   source_api_token: ''
-  username: ''
-  api_key: ''
   listenbrainz_username: ''
   listenbrainz_token: ''
   listenbrainz_cutover: 0
@@ -47,8 +45,6 @@ options:
 schema:
   audioshelf_url: str?
   source_api_token: password?
-  username: str?
-  api_key: password?
   listenbrainz_username: str?
   listenbrainz_token: password?
   listenbrainz_cutover: int(0,)

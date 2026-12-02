@@ -1,3 +1,7 @@
+## Unreleased
+- Attribute ListenBrainz plays using explicit Spotify and Vinyl Guardian metadata; enrich previously imported recent listens without changing their identity or play counts.
+- Remove legacy Last.fm credentials from the Home Assistant settings; preserve the existing case-insensitive account database identity.
+
 ## 0.2.38
 - Add a unified timeline combining every locally recorded scrobble with dated concerts and festival appearances, with yearly, monthly, weekly and daily scales.
 - Offer all-years and single-year views, concert/festival/unclassified filters, and interactive dated markers leading to event bills and individual artist timelines.

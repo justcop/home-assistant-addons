@@ -2,12 +2,6 @@ configuration:
   audioshelf_url:
     name: AudioShelf web address
     description: Optional HTTPS AudioShelf address for record store and owned shelf links. Sign in to AudioShelf in this browser.
-  username:
-    name: Last.fm username
-    description: The account whose available listening history you want to import.
-  api_key:
-    name: Last.fm API key
-    description: A Last.fm application API key. No password, API secret or write permission is needed.
   timezone:
     name: Display timezone
     description: An IANA timezone, for example Europe/London. Handles daylight saving automatically.
@@ -19,16 +13,16 @@ configuration:
     description: Recheck this many recent days for edits, deletions and delayed submissions. Older history is kept.
   demo_mode:
     name: Preview with fictional data
-    description: Uses an isolated demo database and makes no Last.fm requests. Your imported data stays separate.
+    description: Uses an isolated demo database and makes no listening-provider requests. Your imported data stays separate.
   web_password:
     name: Web login password
     description: At least 12 characters. Protects the optional direct web port. Blank disables direct access. Save and restart after changes. Use HTTPS.
   artwork_lookups:
     name: External artwork lookups
-    description: Allow metadata requests to Last.fm, TheAudioDB and Deezer and images from their CDNs. Turn off to disable external artwork and artist photos.
+    description: Allow metadata requests to TheAudioDB and Deezer and images from their CDNs. Turn off to disable external artwork and artist photos.
   listenbrainz_username:
     name: ListenBrainz username
-    description: Keep the existing legacy username unchanged to retain the database.
+    description: Your ListenBrainz account. Existing history with the same account name is retained.
   listenbrainz_token:
     name: ListenBrainz token
     description: Optional for reading public listens; improves API rate limits.

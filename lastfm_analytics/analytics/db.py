@@ -76,6 +76,8 @@ def compact_raw(raw):
     for key in ("image", "mbid"):
         if raw.get(key):
             result[key] = raw[key]
+    if raw.get("playback_source") in ("spotify", "vinyl", "unknown"):
+        result["playback_source"] = raw["playback_source"]
     for key in ("artist", "album"):
         item = raw.get(key)
         if isinstance(item, dict) and item.get("mbid"):
@@ -270,6 +272,7 @@ class Database:
                     "UPDATE scrobbles SET active=0 WHERE active=1 AND ts>=? AND ts<?", (start, end)
                 )
             artist_keys = {}
+            source_changed = False
             for row in rows:
                 if not start <= row["ts"] < end:
                     raise ValueError("Scrobble outside committed window")
@@ -309,7 +312,16 @@ class Database:
                         album,
                     ),
                 )
-            changed = (previous != set(counts.items()) if reconcile
+                source = row.get("raw", {}).get("playback_source")
+                if source in ("spotify", "vinyl", "unknown"):
+                    updated = db.execute(
+                        """UPDATE scrobbles SET raw_json=json_set(raw_json,'$.playback_source',?)
+                        WHERE fingerprint=? AND occurrence=?
+                        AND COALESCE(json_extract(raw_json,'$.playback_source'),'')<>?""",
+                        (source, fingerprint, counts[fingerprint], source),
+                    )
+                    source_changed |= updated.rowcount > 0
+            changed = source_changed or (previous != set(counts.items()) if reconcile
                        else db.total_changes != before_changes)
             for key, value in (checkpoint or {}).items():
                 if key == "import" and bool(self.get(db, key, {}).get("complete")) != bool(value.get("complete")):
