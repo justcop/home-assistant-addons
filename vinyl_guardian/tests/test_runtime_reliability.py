@@ -22,57 +22,37 @@ def load_function(path, name, env):
     return env[name]
 
 
-class LastFmAttemptTests(unittest.TestCase):
+class ListenBrainzAttemptTests(unittest.TestCase):
     def test_success_and_failure_are_reported_to_retry_queue(self):
+        from unittest.mock import Mock
         path = ROOT / "integrations.py"
         messages = []
-
-        class Success:
-            def scrobble(self, **kwargs):
-                self.kwargs = kwargs
-
-        def submit(network, artist, title, timestamp, album):
-            network.scrobble(
-                artist=artist,
-                title=title,
-                timestamp=int(float(timestamp)),
-                album=album,
-            )
-            return {
-                "source": "vinyl",
-                "artist": artist,
-                "title": title,
-                "timestamp": int(float(timestamp)),
-            }
-
-        success = Success()
-        env = {
-            "lastfm_network": success,
-            "source_reporter": None,
-            "submit_scrobble": submit,
-            "log": messages.append,
-        }
+        report = {"source": "vinyl", "artist": "Artist", "title": "Title", "timestamp": 1234}
+        submit = Mock(return_value=report)
+        alerts = Mock()
+        reporter = Mock()
+        class AuthError(ValueError):
+            pass
+        env = dict(LB_TOKEN="test-token", source_reporter=reporter,
+                   submit_listenbrainz=submit, lb_alerts=alerts,
+                   ListenBrainzAuthError=AuthError, log=messages.append)
         attempt = load_function(path, "scrobble_to_lastfm", env)
-        self.assertTrue(attempt("Artist", "Title", 1234.9, "Album"))
-        self.assertEqual(success.kwargs["timestamp"], 1234)
-
-        class Failure:
-            def scrobble(self, **kwargs):
-                raise RuntimeError("offline")
-
-        env = {
-            "lastfm_network": Failure(),
-            "source_reporter": None,
-            "submit_scrobble": submit,
-            "log": messages.append,
-        }
-        attempt = load_function(path, "scrobble_to_lastfm", env)
+        self.assertTrue(attempt("Artist", "Title", 1234, "Album"))
+        submit.assert_called_once_with("test-token", "Artist", "Title", 1234, "Album")
+        reporter.enqueue.assert_called_once_with(report)
+        alerts.success.assert_called_once()
+        submit.side_effect = RuntimeError("offline")
         self.assertFalse(attempt("Artist", "Title", 1234, "Album"))
-        self.assertTrue(any("scrobble failed" in message.lower() for message in messages))
+        alerts.failure.assert_called_once_with(immediate=False)
+        self.assertTrue(any("submission failed" in message.lower() for message in messages))
+        reporter.enqueue.assert_called_once_with(report)
+        submit.side_effect = AuthError()
+        self.assertFalse(attempt("Artist", "Title", 1234, "Album"))
+        alerts.failure.assert_called_with(immediate=True)
 
-    def test_unconfigured_lastfm_is_not_reported_as_success(self):
+    def test_unconfigured_listenbrainz_is_not_reported_as_success(self):
         path = ROOT / "integrations.py"
-        env = {"lastfm_network": None, "log": lambda _message: None}
+        env = {"LB_TOKEN": "", "lb_alerts": None, "log": lambda _message: None}
         attempt = load_function(path, "scrobble_to_lastfm", env)
         self.assertFalse(attempt("Artist", "Title", 1234, "Album"))
 
