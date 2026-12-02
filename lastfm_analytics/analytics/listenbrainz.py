@@ -14,6 +14,18 @@ class ListenBrainzError(Exception):
     """A credential-free provider error."""
 
 
+def playback_source(extra):
+    """Only explicit playback metadata establishes a source."""
+    def field(key):
+        value = extra.get(key)
+        return value.strip().casefold() if isinstance(value, str) else ""
+    if any(field(key) == "vinyl guardian" for key in ("media_player", "submission_client")):
+        return "vinyl"
+    if field("music_service") == "spotify.com" or field("music_service_name") == "spotify":
+        return "spotify"
+    return "unknown"
+
+
 def decode_listen(item, playing=False):
     meta = item["track_metadata"]
     artist, title = meta["artist_name"], meta["track_name"]
@@ -27,7 +39,8 @@ def decode_listen(item, playing=False):
             raise ValueError("Invalid ListenBrainz timestamp")
         extra = meta.get("additional_info") or {}
         mapped = meta.get("mbid_mapping") or {}
-        row.update(ts=ts, raw={"mbid": mapped.get("recording_mbid") or extra.get("recording_mbid") or ""})
+        row.update(ts=ts, raw={"mbid": mapped.get("recording_mbid") or extra.get("recording_mbid") or "",
+                                "playback_source": playback_source(extra)})
     return row
 
 
@@ -132,8 +145,11 @@ class CutoverImporter:
             self.progress(phase="syncing", window_start=start, window_end=end)
             first = self.client.read_window(start, end)
             second = self.client.read_window(start, end)
-            if Counter(map(identity, first)) != Counter(map(identity, second)):
+            def attributed_identity(row):
+                return identity(row), row.get("raw", {}).get("playback_source", "unknown")
+            if Counter(map(attributed_identity, first)) != Counter(map(attributed_identity, second)):
                 raise ListenBrainzError("ListenBrainz history changed during sync; retrying later.")
+            second.sort(key=attributed_identity)
             self.db.apply_window(start, end, second, reconcile=True,
                                  checkpoint={"listenbrainz_watermark": max(watermark, end)})
             start = end

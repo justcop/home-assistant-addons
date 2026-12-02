@@ -66,3 +66,36 @@ def test_unstable_listens_are_not_committed(tmp_path):
     with pytest.raises(ListenBrainzError, match="changed"):
         CutoverImporter(db, client, 100).update(7, 102)
     assert db.meta("listenbrainz_watermark") is None
+
+
+
+def test_playback_source_metadata_updates_existing_occurrence(tmp_path):
+    from analytics.listenbrainz import decode_listen
+    from analytics.insights import SOURCE_SQL, source_scope
+    db = Database(tmp_path / "history.sqlite3")
+    db.apply_window(0, 100, [row(99)], checkpoint={"import": {"complete": True}, "watermark": 100})
+    db.apply_window(100, 102, [row(100)])
+    with db.connect() as conn:
+        original_id = conn.execute("SELECT id FROM scrobbles WHERE ts=100").fetchone()[0]
+    revision = db.meta("analysis_revision")
+    listen = {"listened_at": 100, "track_metadata": {"artist_name": "Artist",
+        "track_name": "Song", "release_name": "Album",
+        "additional_info": {"music_service": "spotify.com"}}}
+    decoded = decode_listen(listen)
+    client = Mock()
+    client.read_window.return_value = [decoded]
+    CutoverImporter(db, client, 100).update(7, 102)
+    with db.connect() as conn:
+        assert [tuple(r) for r in conn.execute(
+            f"SELECT id, {SOURCE_SQL} FROM scrobbles s WHERE active=1 ORDER BY ts"
+        )] == [(original_id - 1, "unknown"), (original_id, "spotify")]
+        where, params = source_scope({"source": "spotify"})
+        assert conn.execute("SELECT COUNT(*) FROM scrobbles s WHERE active=1" + where, params).fetchone()[0] == 1
+    assert db.meta("analysis_revision") > revision
+    revision = db.meta("analysis_revision")
+    CutoverImporter(db, client, 100).update(7, 102)
+    assert db.meta("analysis_revision") == revision
+    listen["track_metadata"]["additional_info"] = {"submission_client": "Vinyl Guardian"}
+    assert decode_listen(listen)["raw"]["playback_source"] == "vinyl"
+    listen["track_metadata"]["additional_info"] = {"spotify_id": "recording-link-only"}
+    assert decode_listen(listen)["raw"]["playback_source"] == "unknown"

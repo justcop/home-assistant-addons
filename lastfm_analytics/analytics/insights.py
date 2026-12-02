@@ -82,16 +82,22 @@ def period(args, tz, now=None, earliest=None):
     }
 
 
+SOURCE_SQL = """CASE
+    WHEN json_extract(s.raw_json,'$.playback_source') IN ('spotify','vinyl')
+        THEN json_extract(s.raw_json,'$.playback_source')
+    WHEN EXISTS (SELECT 1 FROM source_reports sr
+        WHERE sr.ts=s.ts AND sr.artist_key=s.artist_key
+        AND sr.title_key=source_key(s.title) AND sr.source='vinyl') THEN 'vinyl'
+    ELSE 'unknown' END"""
+
+
 def source_scope(args):
     source = args.get("source", "all")
     if source == "all":
         return "", []
-    if source not in ("vinyl", "unknown"):
+    if source not in ("vinyl", "spotify", "unknown"):
         raise ValueError("Unknown listening source")
-    exists = """EXISTS (SELECT 1 FROM source_reports sr
-        WHERE sr.ts=s.ts AND sr.artist_key=s.artist_key
-        AND sr.title_key=source_key(s.title) AND sr.source='vinyl')"""
-    return " AND " + ("NOT " if source == "unknown" else "") + exists, []
+    return " AND (" + SOURCE_SQL + ")=?", [source]
 
 
 def scope(args):
@@ -541,10 +547,8 @@ def history(conn, p, args, tz):
     rows = [
         dict(r)
         for r in conn.execute(
-            """SELECT s.id,s.ts,s.artist,s.title,s.album,
-       CASE WHEN EXISTS (SELECT 1 FROM source_reports sr WHERE sr.ts=s.ts
-         AND sr.artist_key=s.artist_key AND sr.title_key=source_key(s.title)
-         AND sr.source='vinyl') THEN 'vinyl' ELSE 'unknown' END AS source,
+            f"""SELECT s.id,s.ts,s.artist,s.title,s.album,
+       {SOURCE_SQL} AS source,
        sv.group_id AS song_group,av.group_id AS album_group,s.song_id,s.album_id,
        sg.name AS song_name,ag.name AS album_name,s.artist_group_key AS artist_key """
             + JOINS

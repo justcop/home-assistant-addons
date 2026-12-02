@@ -83,6 +83,8 @@ def validate_config(config):
         raise ConfigurationError("ListenBrainz cutover must be a Unix timestamp") from None
     if config["listenbrainz_cutover"] < 0 or (config["listenbrainz_cutover"] and not config["listenbrainz_username"]):
         raise ConfigurationError("Configure a ListenBrainz username and positive cutover timestamp together")
+    if not config["username"] and config["listenbrainz_username"]:
+        config["username"] = config["listenbrainz_username"]
     config["setlistfm_user_id"] = str(config.get("setlistfm_user_id") or "").strip()
     if len(config["setlistfm_user_id"]) > 128 or not re.fullmatch(r"[A-Za-z0-9_.:-]*", config["setlistfm_user_id"]):
         raise ConfigurationError("setlistfm_user_id must be a valid setlist.fm username")
@@ -193,7 +195,13 @@ def create_app(data_dir="/data", config=None, development=False, start_worker=Tr
     login_lock = threading.Lock()
     csrf = secrets.token_urlsafe(32)
     account = hashlib.sha256(config["username"].casefold().encode()).hexdigest()[:24]
-    database = Database(Path(data_dir) / f"listening-{account}.sqlite3")
+    account_path = Path(data_dir) / f"listening-{account}.sqlite3"
+    # Never silently replace existing history if account names differ.
+    if config["listenbrainz_cutover"] and not account_path.exists():
+        existing = list(Path(data_dir).glob("listening-*.sqlite3"))
+        if any(not p.stem.endswith(".before-v3") for p in existing):
+            raise ConfigurationError("Existing listening history uses a different account identity; preserve and migrate it before changing usernames.")
+    database = Database(account_path)
     previous_cutover = database.meta("listenbrainz_cutover")
     if previous_cutover and previous_cutover != config["listenbrainz_cutover"]:
         raise ConfigurationError("The recorded ListenBrainz cutover cannot be changed")
@@ -478,7 +486,7 @@ self.addEventListener('fetch', event => {
     def source_report():
         if not config["username"]:
             raise ValueError(
-                "Configure a Last.fm username before receiving source reports"
+                "Configure a listening account before receiving source reports"
             )
         database.record_source(config["username"], request.get_json())
         return jsonify(ok=True)
