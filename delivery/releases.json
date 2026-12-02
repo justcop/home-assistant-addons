@@ -24,9 +24,9 @@
     "image": "ghcr.io/justcop/govee-temporary-display-{arch}"
   },
   "lastfm_analytics": {
-    "sha": "6975f5951ca6cccbcaf2ed18d69a0f8891bcb09c",
-    "compatibility": "280f5a8613db54034b284b5f5f37f6b33ebaf2ea43c14e7525b3841fab398fd7",
-    "version": "0.2.41",
+    "sha": "b74186223dd4b0b05dbcdf83884e13df48dc1a4e",
+    "compatibility": "5072b3934ab7bd7eacd77df8185056608993b2d74a90497db3b5b852812a2e09",
+    "version": "0.2.42",
     "image": "ghcr.io/justcop/lastfm-analytics-{arch}"
   },
   "money_locations": {
