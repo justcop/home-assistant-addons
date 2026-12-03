@@ -7,6 +7,7 @@
   <title>WhatsApp Archive</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
+  <script src="phone-import-ui.js" defer></script>
 </head>
 <body>
   <div class="shell" id="shell">
@@ -114,6 +115,18 @@
           <p>Re-pairing only resets this add-on's WhatsApp linked-device credentials. It does not erase archived messages, but the old companion session will no longer be used by this add-on.</p>
           <button id="pairing-repair" type="button" class="backup-button">Re-pair this add-on</button>
           <p id="settings-pairing-feedback" role="status" aria-live="polite"></p>
+        </section>
+        <section class="backup-card">
+          <h3>Import phone history (Android)</h3>
+          <p>Use a fresh full msgstore.db.crypt15 backup and its 64-character encryption key. Decryption takes place on this Home Assistant server. By default only older messages in verified matching chats are eligible; you can optionally include phone-only conversations. Media files are not copied. Encrypted uploads up to 16 GiB are resumable, subject to available external storage.</p>
+          <label>Encrypted database <input id="phone-import-file" type="file" accept=".crypt15"></label>
+          <label>WhatsApp backup key <input id="phone-import-key" type="password" autocomplete="off" spellcheck="false"></label>
+          <label><input id="phone-import-new-chats" type="checkbox"> Include phone-only conversations with stable phone/group IDs (may create a separate conversation if an old identity cannot be matched)</label>
+          <button id="phone-import-analyze" type="button">Analyse before importing</button>
+          <p id="phone-import-status" role="status" aria-live="polite"></p>
+          <button id="phone-import-prepare" type="button" disabled>Approve staged import</button>
+          <button id="phone-import-cancel" type="button" disabled>Discard preview</button>
+          <button id="phone-import-finalise" type="button" disabled>Finalise verified import</button>
         </section>
         <section class="backup-card">
           <h3>1. Connect Google Drive</h3>

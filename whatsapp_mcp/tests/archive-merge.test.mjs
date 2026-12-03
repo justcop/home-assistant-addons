@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { exportTrialSnapshot } from '../../whatsapp_fullsync_trial/trial-export.mjs';
+// The retired trial app is no longer in main. Construct a content-only synthetic fixture here.
 import { mergeStatus,scheduleMerge,runScheduledArchiveMerge,finaliseMerge } from '../archive-merge.mjs';
 
 function createDb(file) {
@@ -25,6 +25,23 @@ function createDb(file) {
     "CREATE TRIGGER messages_au AFTER UPDATE ON messages BEGIN INSERT INTO messages_fts(messages_fts,rowid,text,transcript) VALUES('delete',old.rowid,old.text,old.transcript); INSERT INTO messages_fts(rowid,text,transcript) VALUES(new.rowid,new.text,new.transcript); END;"
   );
   return db;
+}
+function exportTrialSnapshot(storage,transfer){
+  const source=new DatabaseSync(path.join(storage,'whatsapp.db'),{readOnly:true});
+  const output=new DatabaseSync(path.join(transfer,'trial-messages.sqlite'));
+  try{
+    output.exec("CREATE TABLE export_info(schema_version INTEGER,created_at TEXT);INSERT INTO export_info VALUES(1,'synthetic fixture')");
+    for(const table of ['chats','contacts','messages','reactions','privacy_suppressed_messages']){
+      const schema=source.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table).sql;
+      output.exec(schema);
+      const rows=source.prepare('SELECT * FROM '+table).all();
+      if(!rows.length)continue;
+      const cols=Object.keys(rows[0]);
+      const insert=output.prepare('INSERT INTO '+table+'('+cols.join(',')+') VALUES('+cols.map(()=>'?').join(',')+')');
+      for(const row of rows)insert.run(...cols.map(c=>row[c]));
+    }
+    return {messages:output.prepare('SELECT COUNT(*) AS n FROM messages').get().n};
+  }finally{source.close();output.close();}
 }
 function chat(db,id,name) {
   db.prepare('INSERT INTO chats VALUES (?,?,0,100,5,0,NULL,0,NULL)').run(id,name);
@@ -89,4 +106,32 @@ test('one-time merge imports only missing keys, never device auth, preserves pro
     assert.equal(fs.existsSync(source),false);
     assert.equal(fs.existsSync(path.join(liveDir,'.whatsapp-before-trial-merge.sqlite')),false);
   } finally {fs.rmSync(temp,{recursive:true,force:true});}
+});
+
+test('phone alias suppression and duplicate IDs are rechecked at offline merge',()=>{
+ const temp=fs.mkdtempSync(path.join(os.tmpdir(),'wa-phone-merge-'));
+ try{
+ const liveDir=path.join(temp,'live'),trialDir=path.join(temp,'trial'),transfer=path.join(temp,'transfer');
+ for(const p of [liveDir,trialDir,transfer])fs.mkdirSync(p);
+ const canonical='1234567@s.whatsapp.net', alias='987654321@lid';
+ const prod=createDb(path.join(liveDir,'whatsapp.db'));chat(prod,canonical,'Existing');chat(prod,alias,'Alias');
+ message(prod,canonical,'overlap','existing');message(prod,alias,'newly-arrived','already received under alias');
+ const hash=createHash('sha256').update(alias).update('\0').update('recently-deleted').digest('hex');
+ prod.prepare("INSERT INTO privacy_suppressed_messages VALUES (?,'delete_for_me',100)").run(hash);prod.close();
+ const incoming=createDb(path.join(trialDir,'whatsapp.db'));chat(incoming,canonical,'Phone');
+ message(incoming,canonical,'overlap','do not overwrite');message(incoming,canonical,'newly-arrived','duplicate');
+ message(incoming,canonical,'recently-deleted','never resurrect');message(incoming,canonical,'historical','safe old message');incoming.close();
+ exportTrialSnapshot(trialDir,transfer);
+ const source=path.join(transfer,'trial-messages.sqlite'),ex=new DatabaseSync(source);
+ ex.exec('CREATE TABLE import_chat_aliases(chat_id TEXT,alias TEXT)');
+ ex.prepare('INSERT INTO import_chat_aliases VALUES(?,?)').run(canonical,alias);ex.close();
+ const request=path.join(temp,'request'),report=path.join(temp,'report');
+ scheduleMerge(liveDir,source,request);
+ const result=runScheduledArchiveMerge(liveDir,{transferFile:source,requestFile:request,reportFile:report});
+ assert.equal(result.success,true,result.error);assert.equal(result.added,1);assert.equal(result.skippedSuppressed,1);
+ const merged=new DatabaseSync(path.join(liveDir,'whatsapp.db'),{readOnly:true});
+ assert.equal(merged.prepare("SELECT COUNT(*) AS n FROM messages WHERE id='newly-arrived'").get().n,1);
+ assert.equal(merged.prepare("SELECT COUNT(*) AS n FROM messages WHERE id='recently-deleted'").get().n,0);
+ assert.equal(merged.prepare("SELECT text FROM messages WHERE id='historical'").get().text,'safe old message');merged.close();
+ }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });
