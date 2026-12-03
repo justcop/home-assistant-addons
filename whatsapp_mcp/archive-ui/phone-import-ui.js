@@ -17,7 +17,7 @@
     if(s.report?.success&&s.rollbackPresent)status.textContent='Imported '+s.report.added+' messages. Verify search and history before finalising, then run a fresh encrypted backup.';
     else if(s.report?.success===false)status.textContent='Import failed at restart; contact the administrator. Existing archive should be retained.';
     else if(s.requested)status.textContent='Import approved. Restart the WhatsApp app in Home Assistant to apply it offline.';
-    else if(p)status.textContent='Matched '+p.overlap+' existing messages; '+p.additional+' eligible older messages; '+p.skippedIdentity+' unresolved identities, '+p.skippedInRange+' in-range gaps, '+p.skippedSuppressed+' suppressed, '+p.skippedUnsupported+' unsupported and '+p.skippedDuplicate+' duplicate/ambiguous rows skipped.';
+    else if(p)status.textContent='Matched '+p.overlap+' existing messages; '+p.additional+' eligible messages (including '+p.newChatMessages+' in '+p.newChats+' phone-only conversations); '+p.skippedIdentity+' unresolved identities, '+p.skippedInRange+' in-range gaps, '+p.skippedSuppressed+' suppressed, '+p.skippedUnsupported+' unsupported and '+p.skippedDuplicate+' duplicate/ambiguous rows skipped.';
     else status.textContent='No staged phone import.';
   }
   async function post(action,confirmText){
@@ -31,7 +31,7 @@
     if(!file||!file.name.endsWith('.crypt15')||!(/^[0-9a-fA-F]{64}$/.test(key)))throw Error('Select a full .crypt15 database and enter its 64-character hex key.');
     if(file.size>512*1024*1024)throw Error('File exceeds the 512 MiB upload limit.');
     el('key').value='';status.textContent='Uploading and analysing privately. Do not close this page.';
-    await call('analyze',{method:'POST',headers:{'X-WhatsApp-Phone-Import':'1','Content-Type':'application/octet-stream'},body:new Blob([key+'\n',file],{type:'application/octet-stream'})});await refresh();
+    await call('analyze',{method:'POST',headers:{'X-WhatsApp-Phone-Import':'1','Content-Type':'application/octet-stream','X-WhatsApp-Include-New-Chats':el('new-chats').checked?'1':'0'},body:new Blob([key+'\n',file],{type:'application/octet-stream'})});await refresh();
   }));
   el('prepare').addEventListener('click',()=>{if(window.confirm('Approve importing eligible older messages at the next app restart?'))action(()=>post('prepare','IMPORT PHONE HISTORY'));});
   el('cancel').addEventListener('click',()=>action(()=>post('cancel')));

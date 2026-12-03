@@ -35,7 +35,7 @@ function createExchange(db){
     "CREATE TABLE privacy_suppressed_messages(message_digest TEXT PRIMARY KEY,reason TEXT,observed_ts INTEGER);");
   db.prepare('INSERT INTO export_info VALUES(1,?)').run(new Date().toISOString());
 }
-export function convertPhoneHistory(nativeFile,liveFile,outFile,{ownPhone='',minimumOverlap=500}={}){
+export function convertPhoneHistory(nativeFile,liveFile,outFile,{ownPhone='',minimumOverlap=500,includeNewChats=false}={}){
   if(fs.existsSync(outFile))throw Error('Exchange already exists');
   const src=new DatabaseSync(nativeFile,{readOnly:true});
   const live=new DatabaseSync(liveFile,{readOnly:true});
@@ -61,6 +61,7 @@ export function convertPhoneHistory(nativeFile,liveFile,outFile,{ownPhone='',min
       for(const r of src.prepare('SELECT l.raw_string AS lid,p.raw_string AS phone FROM jid_map m JOIN jid l ON l._id=m.lid_row_id JOIN jid p ON p._id=m.jid_row_id').iterate()){
         if(existing.has(r.phone))link(r.lid,r.phone);
         if(existing.has(r.lid))link(r.phone,r.lid);
+        if(!existing.has(r.lid)&&!existing.has(r.phone)&&includeNewChats&&validJid(r.phone)&&r.phone.endsWith('@s.whatsapp.net'))link(r.lid,r.phone);
       }
     }
     const idIndex=new Map();
@@ -78,14 +79,15 @@ export function convertPhoneHistory(nativeFile,liveFile,outFile,{ownPhone='',min
       if(matches.length===1&&validJid(matches[0].chat_id)&&r.chat!==matches[0].chat_id)link(r.chat,matches[0].chat_id);
       if(matches.length>1)conflicts.add(r.chat);
     }
-    const resolved=j=>conflicts.has(j)?null:existing.has(j)?j:aliases.get(j)||null;
+    const resolved=j=>conflicts.has(j)?null:existing.has(j)?j:aliases.get(j)||(includeNewChats&&validJid(j)&&!j.endsWith('@lid')?j:null);
     const reverse=new Map();
     for(const [alias,chat] of aliases){if(conflicts.has(alias))continue;const values=reverse.get(chat)||[];values.push(alias);reverse.set(chat,values);}
     out=new DatabaseSync(outFile);fs.chmodSync(outFile,0o600);createExchange(out);
     const chatInsert=out.prepare('INSERT INTO chats VALUES(?,?,?,?,0,0,NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET last_message_ts=MAX(last_message_ts,excluded.last_message_ts)');
     const contactInsert=out.prepare('INSERT OR IGNORE INTO contacts VALUES(?,?,NULL,NULL,NULL,NULL)');
     const msgInsert=out.prepare('INSERT OR IGNORE INTO messages(chat_id,id,sender_id,ts,from_me,kind,text,media_type) VALUES(?,?,?,?,?,?,?,?)');
-    const report={sourceRows:0,overlap:0,additional:0,skippedSuppressed:0,skippedUnsupported:0,skippedIdentity:0,skippedInRange:0,skippedDuplicate:0,oldest:null,newest:null};
+    const report={sourceRows:0,overlap:0,additional:0,skippedSuppressed:0,skippedUnsupported:0,skippedIdentity:0,skippedInRange:0,skippedDuplicate:0,newChatMessages:0,newChats:0,oldest:null,newest:null};
+    const newChats=new Set();
     out.exec('BEGIN');
     const aliasInsert=out.prepare('INSERT OR IGNORE INTO import_chat_aliases VALUES(?,?)');
     for(const [chat,values] of reverse)for(const alias of values)aliasInsert.run(chat,alias);
@@ -96,23 +98,25 @@ export function convertPhoneHistory(nativeFile,liveFile,outFile,{ownPhone='',min
       const kind=r.type===0?'text':media[r.type];
       if(!kind||(kind==='text'&&(typeof r.body!=='string'||!r.body.trim()))){report.skippedUnsupported++;continue;}
       const chat=resolved(r.chat);
-      // Only already-known or corroborated conversations are eligible in v1.
-      // Phone-only chats and gaps inside the live time range require separate review.
+      // Existing chats use confirmed identities and their oldest message boundary.
+      // New stable phone/group IDs are separately opt-in; unresolved LIDs are excluded.
       if(!chat||!validJid(chat)){report.skippedIdentity++;continue;}
       const matches=byId.all(r.id);
       const same=matches.find(m=>m.chat_id===chat&&m.from_me===r.mine&&Math.abs(m.ts-ts)<=2);
       if(matches.length&&!same){report.skippedDuplicate++;continue;}
       const candidates=new Set([r.chat,chat,...(reverse.get(chat)||[])]);
       if([...candidates].some(j=>suppressed.get(hash(j,r.id)))){report.skippedSuppressed++;continue;}
-      if(!same && (existing.get(chat)==null||ts>=existing.get(chat))){report.skippedInRange++;continue;}
+      if(!same && existing.has(chat) && (existing.get(chat)==null||ts>=existing.get(chat))){report.skippedInRange++;continue;}
       const sender=same?.sender_id||(r.mine?self:chat.endsWith('@g.us')?(resolved(r.sender)||r.sender):chat);
       if(!validJid(sender)){report.skippedIdentity++;continue;}
       chatInsert.run(chat,typeof r.subject==='string'?r.subject:null,Number(chat.endsWith('@g.us')),ts);
       if(!sender.endsWith('@g.us'))contactInsert.run(sender,sender.endsWith('@s.whatsapp.net')?sender.split('@')[0]:null);
+      if(!chat.endsWith('@g.us'))contactInsert.run(chat,chat.endsWith('@s.whatsapp.net')?chat.split('@')[0]:null);
       const changed=msgInsert.run(chat,r.id,sender,ts,r.mine,kind,typeof r.body==='string'?r.body:null,kind==='text'?null:kind).changes;
       if(!changed){report.skippedDuplicate++;continue;}
-      if(same)report.overlap++;else{report.additional++;report.oldest=report.oldest===null?ts:Math.min(report.oldest,ts);report.newest=report.newest===null?ts:Math.max(report.newest,ts);}
+      if(same)report.overlap++;else{report.additional++;if(!existing.has(chat)){newChats.add(chat);report.newChatMessages++;}report.oldest=report.oldest===null?ts:Math.min(report.oldest,ts);report.newest=report.newest===null?ts:Math.max(report.newest,ts);}
     }
+    report.newChats=newChats.size;
     const required=Math.min(minimumOverlap,Math.max(1,Math.floor(count(live,'messages')/2)));
     if(report.overlap<required)throw Error('Insufficient matching messages to verify this is the same account');
     out.exec('COMMIT');
@@ -122,9 +126,9 @@ export function convertPhoneHistory(nativeFile,liveFile,outFile,{ownPhone='',min
   finally{out?.close();src.close();live.close();}
 }
 // CPU-intensive SQLite conversion runs outside the HTTP server event loop.
-function convertInWorker(native,live,candidate,ownPhone){
+function convertInWorker(native,live,candidate,ownPhone,includeNewChats){
   return new Promise((resolve,reject)=>{
-    const worker=new Worker(new URL(import.meta.url),{workerData:{native,live,candidate,ownPhone}});
+    const worker=new Worker(new URL(import.meta.url),{workerData:{native,live,candidate,ownPhone,includeNewChats}});
     const timer=setTimeout(()=>{worker.terminate();reject(Error('Phone history analysis timed out'));},300000);
     worker.once('message',v=>{clearTimeout(timer);v.error?reject(Error(v.error)):resolve(v.report);});
     worker.once('error',()=>{clearTimeout(timer);reject(Error('Phone history analysis failed'));});
@@ -132,7 +136,7 @@ function convertInWorker(native,live,candidate,ownPhone){
   });
 }
 if(!isMainThread&&workerData){
-  try{parentPort.postMessage({report:convertPhoneHistory(workerData.native,workerData.live,workerData.candidate,{ownPhone:workerData.ownPhone})});}
+  try{parentPort.postMessage({report:convertPhoneHistory(workerData.native,workerData.live,workerData.candidate,{ownPhone:workerData.ownPhone,includeNewChats:workerData.includeNewChats})});}
   catch{parentPort.postMessage({error:'Phone database schema, integrity or account overlap validation failed'});}
 }
 const busy=new Set();
@@ -146,7 +150,7 @@ export function phoneImportStatus(storage){
   if(!preview)return {busy:busy.has(storage),preview:null,requested:phoneImportPending(storage),rollbackPresent:phoneImportOwnsRollback(storage),report:jsonRead(p.reportFile)};
   return {busy:busy.has(storage),preview,...mergeStatus(storage,p.transferFile,p.reportFile,p.requestFile)};
 }
-export async function analyzePhoneUpload(storage,req,ownPhone){
+export async function analyzePhoneUpload(storage,req,ownPhone,includeNewChats=false){
   if(!externalStorage(storage))throw Error('Phone import requires the verified private external Media storage');
   const p=paths(storage);privateDir(p);
   if(busy.has(storage)||fs.existsSync(p.requestFile)||fs.existsSync(path.join(storage,'.whatsapp-before-trial-merge.sqlite')))throw Error('An import is already pending or awaiting verification');
@@ -176,7 +180,7 @@ export async function analyzePhoneUpload(storage,req,ownPhone){
     });
     if(fs.statSync(native).size>2*LIMIT)throw Error('Decrypted database exceeds supported limit');
     const candidate=path.join(scratch,'exchange.sqlite');
-    const preview=await convertInWorker(native,path.join(storage,'whatsapp.db'),candidate,ownPhone);
+    const preview=await convertInWorker(native,path.join(storage,'whatsapp.db'),candidate,ownPhone,includeNewChats);
     clean(p);fs.renameSync(candidate,p.transferFile);writeJson(p.preview,preview);
     return phoneImportStatus(storage);
   }finally{if(scratch)fs.rmSync(scratch,{recursive:true,force:true});busy.delete(storage);}

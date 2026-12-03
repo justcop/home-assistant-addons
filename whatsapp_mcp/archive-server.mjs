@@ -86,7 +86,7 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
           switch(url.pathname){
             case '/api/phone-import/analyze':
               if(req.headers['content-type']!=='application/octet-stream')return send(res,415,'Binary upload required');
-              return reply(200,await analyzePhoneUpload(storagePath,req,configuredPhoneNumber));
+              return reply(200,await analyzePhoneUpload(storagePath,req,configuredPhoneNumber,req.headers['x-whatsapp-include-new-chats']==='1'));
             case '/api/phone-import/prepare':
               if(req.headers['x-whatsapp-import-confirm']!=='IMPORT PHONE HISTORY')return send(res,400,'Explicit confirmation required');
               return reply(200,preparePhoneImport(storagePath));

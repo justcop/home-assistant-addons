@@ -14,7 +14,7 @@ def main():
         return 1
     from wa_crypt_tools import wadecrypt
     src, dst = sys.argv[1:]
-    sys.argv = ["wadecrypt", key, src, dst]
+    sys.argv = ["wadecrypt", "--buffer-size", "65536", key, src, dst]
     try:
         # No --force: refuse an invalid key, truncated file or invalid authentication tag.
         wadecrypt.decrypt(wadecrypt.parsecmdline())
