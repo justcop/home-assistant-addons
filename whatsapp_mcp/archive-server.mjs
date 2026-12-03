@@ -92,7 +92,7 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
               return reply(200,await appendPhoneChunk(storagePath,req,Number(req.headers['x-whatsapp-upload-offset']),req.headers['x-whatsapp-upload-fingerprint']));
             case '/api/phone-import/analyze':
               if(!String(req.headers['content-type']||'').startsWith('application/json'))return send(res,415,'JSON required');
-              return reply(202,startPhoneAnalysis(storagePath,JSON.parse((await readImportBody(req,512)).toString()).key,configuredPhoneNumber,req.headers['x-whatsapp-include-new-chats']==='1'));
+              return reply(202,startPhoneAnalysis(storagePath,JSON.parse((await readImportBody(req,512)).toString()).key,configuredPhoneNumber,req.headers['x-whatsapp-include-new-chats']==='1',req.headers['x-whatsapp-include-gaps']==='1'));
             case '/api/phone-import/prepare':
               if(req.headers['x-whatsapp-import-confirm']!=='IMPORT PHONE HISTORY')return send(res,400,'Explicit confirmation required');
               return reply(200,preparePhoneImport(storagePath));
