@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { mergeStatus, scheduleMerge, finaliseMerge } from './archive-merge.mjs';
+import { phoneImportStatus, analyzePhoneUpload, preparePhoneImport, cancelPhoneImport, finalisePhoneImport } from './phone-import.mjs';
 import { historyRecoveryStatus, setHistoryRecovery } from './history-recovery.mjs';
 
 const UI_DIR = fileURLToPath(new URL('./archive-ui/', import.meta.url));
@@ -18,6 +19,7 @@ const routes = Object.freeze({
 const assets = Object.freeze({
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/phone-import-ui.js': ['phone-import-ui.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/history-recovery-ui.js': ['history-recovery-ui.js', 'text/javascript; charset=utf-8'],
@@ -68,13 +70,34 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
     try { url = new URL(req.url, 'http://archive.invalid'); }
     catch { return send(res, 400, 'Invalid request URL'); }
     const isPairing = url.pathname.startsWith('/api/pairing/');
+    const isPhoneImport = url.pathname.startsWith('/api/phone-import/');
     const isBackup = url.pathname.startsWith('/api/backup/');
     const isBackfillAction = url.pathname === '/api/archive/backfill/recheck';
     const isMergeAction = url.pathname === '/api/archive/merge';
     const isRecoveryAction = url.pathname === '/api/archive/recovery';
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'POST' && (isBackup || isBackfillAction || isPairing || isMergeAction || isRecoveryAction)))
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'POST' && (isPhoneImport || isBackup || isBackfillAction || isPairing || isMergeAction || isRecoveryAction)))
       return send(res, 405, 'Read-only archive');
     try {
+      if (isPhoneImport) {
+        const reply=(status,value)=>send(res,status,JSON.stringify(value),'application/json; charset=utf-8');
+        if(req.method==='GET' && url.pathname==='/api/phone-import/status')return reply(200,phoneImportStatus(storagePath));
+        if(req.method!=='POST'||req.headers['x-whatsapp-phone-import']!=='1')return send(res,403,'Private admin action required');
+        try {
+          switch(url.pathname){
+            case '/api/phone-import/analyze':
+              if(req.headers['content-type']!=='application/octet-stream')return send(res,415,'Binary upload required');
+              return reply(200,await analyzePhoneUpload(storagePath,req,configuredPhoneNumber));
+            case '/api/phone-import/prepare':
+              if(req.headers['x-whatsapp-import-confirm']!=='IMPORT PHONE HISTORY')return send(res,400,'Explicit confirmation required');
+              return reply(200,preparePhoneImport(storagePath));
+            case '/api/phone-import/cancel':return reply(200,cancelPhoneImport(storagePath));
+            case '/api/phone-import/finalise':
+              if(req.headers['x-whatsapp-import-confirm']!=='FINALISE VERIFIED IMPORT')return send(res,400,'Explicit confirmation required');
+              return reply(200,finalisePhoneImport(storagePath));
+            default:return send(res,404,'Unknown import action');
+          }
+        } catch {return reply(409,{error:'Phone import failed or cannot proceed. Check file/key, supported schema, free space, overlapping history, or pending merge. The live archive has not been changed by this request.'});}
+      }
       if (isRecoveryAction) {
         if(req.method==='GET')
           return send(res,200,JSON.stringify(historyRecoveryStatus(storagePath,dataStore)),'application/json; charset=utf-8');
@@ -100,6 +123,7 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
         let params;
         try{params=JSON.parse(body);}catch{return send(res,400,'Invalid JSON');}
         try{
+          if(params?.action==='prepare'&&phoneImportStatus(storagePath).requested)return send(res,409,'Phone import already pending');
           const result=params?.action==='prepare' && params.confirm==='MERGE TRIAL INTO PRODUCTION'
             ? scheduleMerge(storagePath)
             : params?.action==='finalise' && params.confirm==='FINALISE VERIFIED MERGE'

@@ -412,3 +412,9 @@ Never restore old message databases automatically: that could resurrect
 deleted messages. Confirm a schema downgrade is safe before deploying an
 older application build.
 
+
+## Android phone history import (experimental)
+
+Use a fresh complete Android `msgstore.db.crypt15` with its user-saved 64-character hex key. In private HA Ingress Settings, select the file and key and analyse. The file/key must not be sent through ChatGPT, GitHub, or a public endpoint. The key is sent in the binary request body and passed to the private decryption child on stdin, not persisted. Uploads are limited to 512 MiB; use trusted HTTPS Home Assistant access. Temporary files are confined to a mode-0700 directory under the external archive storage (excluded from HA snapshots); decrypted scratch is unlinked after analysis and on the next startup after interruption. Unlinking is not guaranteed physical erasure on SSDs. Do not move this directory onto backed-up or shared storage.
+
+The initial conservative importer supports the modern message/chat/jid schema, plain text and selected media markers/captions, not attachment bytes, reactions, or all system message types. Only older-than-current-first-message records in already known, corroborated chats are staged. Conflicting identities, phone-only conversations, messages inside the existing time span, exact duplicate keys and recorded suppression digests are excluded and counted. This is deliberately not a complete recovery of every phone message. A minimum account overlap is required; existing message bodies and device credentials are never replaced. Preview and explicit approval precede an offline staged merge at app restart; verify search and counts before finalising the rollback copy and run a fresh encrypted Drive backup. Keep the original encrypted phone backup. The importer has not yet been exercised with the owner's actual Android database; do not merge or publish before CI and privacy review.

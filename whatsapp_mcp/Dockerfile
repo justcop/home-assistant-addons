@@ -22,8 +22,11 @@ RUN corepack enable && pnpm install --frozen-lockfile \
 RUN node -e "const fs=require('node:fs'); for(const f of ['/opt/out/api/node_modules/baileys/lib/Socket/messages-recv.js','/opt/out/api/node_modules/baileys/lib/Utils/chat-utils.js']) if(!fs.existsSync(f))throw Error('Missing patched Baileys module: '+f)"
 
 FROM node:24-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg poppler-utils ca-certificates python3 qrencode \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg poppler-utils ca-certificates python3 python3-venv qrencode \
     && rm -rf /var/lib/apt/lists/*
+# Local crypt15 decryption; fixed upstream revision, never installs at runtime.
+RUN python3 -m venv /opt/wa-phone-import && /opt/wa-phone-import/bin/pip install --no-cache-dir 'https://github.com/ElDavoo/wa-crypt-tools/archive/b6f67453d19e443f53f57da0361f3ef5e8b6821d.tar.gz'
+COPY phone-import.mjs phone-decrypt.py /opt/whatsapp-addon/
 COPY --from=build /opt/out/api /opt/whatsapp-api
 COPY --from=build /opt/out/mcp /opt/whatsapp-mcp
 COPY run.mjs archive-server.mjs archive-data.mjs review-data.mjs storage.mjs archive-merge.mjs history-metrics.mjs history-recovery.mjs history-alerts.mjs prune-meta-ai.mjs protocol-retention.mjs restore-self-lid.mjs cloud-backup.mjs home-assistant-alerts.mjs maintenance-monitor.mjs /opt/whatsapp-addon/
