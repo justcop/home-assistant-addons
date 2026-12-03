@@ -110,18 +110,18 @@ export function convertPhoneHistory(nativeFile,liveFile,outFile,{ownPhone='',min
     const chatInsert=out.prepare('INSERT INTO chats VALUES(?,?,?,?,0,0,NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET last_message_ts=MAX(last_message_ts,excluded.last_message_ts)');
     const contactInsert=out.prepare('INSERT OR IGNORE INTO contacts VALUES(?,?,NULL,NULL,NULL,NULL)');
     const msgInsert=out.prepare('INSERT OR IGNORE INTO messages(chat_id,id,sender_id,ts,from_me,kind,text,media_type) VALUES(?,?,?,?,?,?,?,?)');
-    const report={sourceRows:0,overlap:0,additional:0,skippedSuppressed:0,skippedUnsupported:0,skippedIdentity:0,skippedInRange:0,recoveredInRange:0,unsupportedTypes:{},includeGaps,skippedDuplicate:0,newChatMessages:0,newChats:0,oldest:null,newest:null};
+    const report={sourceRows:0,overlap:0,additional:0,skippedSuppressed:0,skippedUnsupported:0,skippedIdentity:0,skippedInRange:0,recoveredInRange:0,unsupportedTypes:{},unsupportedReasons:{},includeGaps,skippedDuplicate:0,newChatMessages:0,newChats:0,oldest:null,newest:null};
     const newChats=new Set();
-    const unsupported=r=>{report.skippedUnsupported++;const type=Number.isSafeInteger(r.type)?String(r.type):'unknown';const counts=report.unsupportedTypes;counts[type]=(counts[type]||0)+1;};
+    const unsupported=(r,reason)=>{report.skippedUnsupported++;const type=Number.isSafeInteger(r.type)?String(r.type):'unknown';const counts=report.unsupportedTypes;counts[type]=(counts[type]||0)+1;report.unsupportedReasons[reason]=(report.unsupportedReasons[reason]||0)+1;};
     out.exec('BEGIN');
     const aliasInsert=out.prepare('INSERT OR IGNORE INTO import_chat_aliases VALUES(?,?)');
     for(const [chat,values] of reverse)for(const alias of values)aliasInsert.run(chat,alias);
     for(const r of rows.iterate()){
       report.sourceRows++;
-      if(!validJid(r.chat)||typeof r.id!=='string'||!r.id||r.id.length>200||![0,1].includes(r.mine)||!Number.isSafeInteger(r.ms)||r.ms<1000000000000||r.ms>Date.now()+86400000){unsupported(r);continue;}
+      if(!validJid(r.chat)||typeof r.id!=='string'||!r.id||r.id.length>200||![0,1].includes(r.mine)||!Number.isSafeInteger(r.ms)||r.ms<1000000000000||r.ms>Date.now()+86400000){unsupported(r,'invalid-row');continue;}
       const ts=Math.floor(r.ms/1000);
       const kind=r.type===0?'text':media[r.type];
-      if(!kind||(kind==='text'&&(typeof r.body!=='string'||!r.body.trim()))){unsupported(r);continue;}
+      if(!kind||(kind==='text'&&(typeof r.body!=='string'||!r.body.trim()))){unsupported(r,kind?'empty-text':'unmapped-type');continue;}
       const chat=resolved(r.chat);
       // Existing chats use confirmed identities and their oldest message boundary.
       // New stable phone/group IDs are separately opt-in; unresolved LIDs are excluded.

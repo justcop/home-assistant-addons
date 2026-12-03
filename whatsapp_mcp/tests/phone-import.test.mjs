@@ -5,11 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { convertPhoneHistory } from '../phone-import.mjs';
+import { convertPhoneHistory,publishPhonePreview,phoneImportStatus } from '../phone-import.mjs';
 test('native conversion preserves live database, excludes suppressed and in-range gaps',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'phone-import-'));
  try{
- const native=path.join(dir,'native'),prod=path.join(dir,'prod'),exchange=path.join(dir,'exchange');
+ const native=path.join(dir,'native'),prod=path.join(dir,'whatsapp.db'),exchange=path.join(dir,'exchange');
  const src=new DatabaseSync(native), live=new DatabaseSync(prod);
  src.exec("CREATE TABLE jid(_id INTEGER,raw_string TEXT);CREATE TABLE chat(_id INTEGER,jid_row_id INTEGER,subject TEXT);CREATE TABLE message(chat_row_id INTEGER,from_me INTEGER,key_id TEXT,sender_jid_row_id INTEGER,timestamp INTEGER,message_type INTEGER,text_data TEXT);INSERT INTO jid VALUES(1,'1234567@s.whatsapp.net');INSERT INTO chat VALUES(1,1,NULL)");
  const m=src.prepare('INSERT INTO message VALUES(1,0,?,1,?,0,?)');
@@ -31,6 +31,20 @@ test('native conversion preserves live database, excludes suppressed and in-rang
  assert.equal(gaps.additional,3);assert.equal(gaps.recoveredInRange,1);assert.equal(gaps.skippedInRange,0);assert.equal(gaps.skippedSuppressed,2);assert.equal(gaps.unsupportedTypes['99'],1);
  const gapDb=new DatabaseSync(path.join(dir,'gaps'),{readOnly:true});assert.equal(gapDb.prepare("SELECT COUNT(*) AS n FROM messages WHERE id='deleted-in-range'").get().n,0);assert.equal(JSON.parse(gapDb.prepare('SELECT report FROM phone_import_preview').get().report).recoveredInRange,1);gapDb.close();
  const out=new DatabaseSync(exchange,{readOnly:true});assert.deepEqual(out.prepare('SELECT id FROM messages ORDER BY id').all().map(r=>r.id),['matched','older']);out.close();
+ // An invalid replacement cannot delete the previous verified preview.
+ const stage=path.join(dir,'.phone-import');fs.mkdirSync(stage);
+ const staged=path.join(stage,'exchange.sqlite');fs.copyFileSync(exchange,staged);
+ assert.equal(phoneImportStatus(dir).preview.additional,1);
+ const invalid=path.join(dir,'invalid');
+ fs.copyFileSync(path.join(dir,'gaps'),invalid);
+ const broken=new DatabaseSync(invalid);
+ broken.prepare('UPDATE phone_import_preview SET report=?').run(JSON.stringify({...gaps,additional:999}));
+ broken.close();
+ assert.throws(()=>publishPhonePreview(dir,invalid),/Candidate exchange does not match preview/);
+ assert.equal(phoneImportStatus(dir).preview.additional,1);
+ publishPhonePreview(dir,path.join(dir,'gaps'));
+ assert.equal(phoneImportStatus(dir).preview.additional,3);
+ assert.equal(phoneImportStatus(dir).preview.recoveredInRange,1);
  const original=new DatabaseSync(prod,{readOnly:true});assert.equal(original.prepare('SELECT text FROM messages').get().text,'live authority');original.close();
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
