@@ -118,10 +118,11 @@
         </section>
         <section class="backup-card">
           <h3>Import phone history (Android)</h3>
-          <p>Use a fresh full msgstore.db.crypt15 backup and its 64-character encryption key. Decryption takes place on this Home Assistant server. By default only older messages in verified matching chats are eligible; you can optionally include phone-only conversations. Media files are not copied. Encrypted uploads up to 16 GiB are resumable, subject to available external storage.</p>
+          <p>Use a fresh full msgstore.db.crypt15 backup and its 64-character encryption key. Decryption takes place on this Home Assistant server. You can include missing messages within existing conversations and phone-only conversations. Known deletions are still blocked. Re-analysis retains the previous preview until a new candidate passes validation. Media files are not copied. Encrypted uploads up to 16 GiB are resumable, subject to available external storage.</p>
           <label>Encrypted database <input id="phone-import-file" type="file" accept=".crypt15"></label>
           <label>WhatsApp backup key <input id="phone-import-key" type="password" autocomplete="off" spellcheck="false"></label>
           <label><input id="phone-import-new-chats" type="checkbox"> Include phone-only conversations with stable phone/group IDs (may create a separate conversation if an old identity cannot be matched)</label>
+          <label><input id="phone-import-gaps" type="checkbox"> Include missing messages within existing date ranges (use a fresh phone backup; deletions not observed by the archive cannot be verified)</label>
           <button id="phone-import-analyze" type="button">Analyse before importing</button>
           <p id="phone-import-status" role="status" aria-live="polite"></p>
           <button id="phone-import-prepare" type="button" disabled>Approve staged import</button>

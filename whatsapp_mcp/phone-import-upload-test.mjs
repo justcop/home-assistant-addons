@@ -37,3 +37,21 @@ test('bounded resumable upload survives interrupted requests and rejects inconsi
     assert.equal(fs.existsSync(uploaded),false);
   }finally{fs.rmSync(storage,{recursive:true,force:true});}
 });
+
+test('replacement upload can be discarded without deleting legacy staged exchange',async()=>{
+ const storage=fs.mkdtempSync('/media/storage/ci-phone-replacement-');
+ try{
+  const db=new DatabaseSync(path.join(storage,'whatsapp.db'));db.exec('CREATE TABLE fixture(id INTEGER)');db.close();
+  const dir=path.join(storage,'.phone-import');fs.mkdirSync(dir);
+  const exchange=path.join(dir,'exchange.sqlite'),old=new DatabaseSync(exchange);old.exec('CREATE TABLE fixture(id INTEGER);INSERT INTO fixture VALUES(1)');old.close();
+  const preview=path.join(dir,'preview.json');fs.writeFileSync(preview,JSON.stringify({additional:123}));
+  const before=fs.readFileSync(exchange);
+  const fingerprint='c'.repeat(64);
+  beginPhoneUpload(storage,{size:13,fingerprint});
+  await appendPhoneChunk(storage,Readable.from([Buffer.alloc(13)]),0,fingerprint);
+  assert.deepEqual(fs.readFileSync(exchange),before);
+  assert.equal(cancelPhoneImport(storage).previewRetained,true);
+  assert.deepEqual(fs.readFileSync(exchange),before);
+  assert.equal(JSON.parse(fs.readFileSync(preview,'utf8')).additional,123);
+ }finally{fs.rmSync(storage,{recursive:true,force:true});}
+});
