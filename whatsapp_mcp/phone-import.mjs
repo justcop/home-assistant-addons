@@ -130,7 +130,7 @@ export function convertPhoneHistory(nativeFile,liveFile,outFile,{ownPhone='',min
 function convertInWorker(native,live,candidate,ownPhone,includeNewChats){
   return new Promise((resolve,reject)=>{
     const worker=new Worker(new URL(import.meta.url),{workerData:{native,live,candidate,ownPhone,includeNewChats}});
-    const timer=setTimeout(()=>{worker.terminate();reject(Error('Phone history analysis timed out'));},MAX_RUNTIME);
+    const timer=setTimeout(async()=>{await worker.terminate();reject(Error('Phone history analysis timed out'));},MAX_RUNTIME);
     worker.once('message',v=>{clearTimeout(timer);v.error?reject(Error(v.error)):resolve(v.report);});
     worker.once('error',()=>{clearTimeout(timer);reject(Error('Phone history analysis failed'));});
     worker.once('exit',code=>{clearTimeout(timer);if(code!==0)reject(Error('Phone history analysis failed'));});

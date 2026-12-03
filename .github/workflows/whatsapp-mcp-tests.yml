@@ -48,6 +48,9 @@ jobs:
           file whatsapp_mcp/logo.png | grep -q 'PNG image data, 500 x 200'
       - name: Build pinned upstream WhatsApp API and MCP app
         run: docker build -t whatsapp-mcp-addon:ci whatsapp_mcp
+      - name: Verify resumable encrypted upload protocol in final image
+        run: |
+          docker run --rm --network none --entrypoint node whatsapp-mcp-addon:ci --test /opt/whatsapp-addon/phone-import-upload-test.mjs
       - name: Verify crypt15 decryption with synthetic SQLite backup
         run: |
           docker run --rm --network none --entrypoint /opt/wa-phone-import/bin/python whatsapp-mcp-addon:ci /opt/whatsapp-addon/phone-decrypt-test.py
