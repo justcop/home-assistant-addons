@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { mergeStatus, scheduleMerge, finaliseMerge } from './archive-merge.mjs';
-import { phoneImportStatus, analyzePhoneUpload, preparePhoneImport, cancelPhoneImport, finalisePhoneImport } from './phone-import.mjs';
+import { phoneImportStatus, phoneImportPending, phoneImportOwnsRollback, analyzePhoneUpload, preparePhoneImport, cancelPhoneImport, finalisePhoneImport } from './phone-import.mjs';
 import { historyRecoveryStatus, setHistoryRecovery } from './history-recovery.mjs';
 
 const UI_DIR = fileURLToPath(new URL('./archive-ui/', import.meta.url));
@@ -123,7 +123,7 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
         let params;
         try{params=JSON.parse(body);}catch{return send(res,400,'Invalid JSON');}
         try{
-          if(params?.action==='prepare'&&phoneImportStatus(storagePath).requested)return send(res,409,'Phone import already pending');
+          if(phoneImportPending(storagePath)||phoneImportOwnsRollback(storagePath))return send(res,409,'Phone import already pending or awaiting verification');
           const result=params?.action==='prepare' && params.confirm==='MERGE TRIAL INTO PRODUCTION'
             ? scheduleMerge(storagePath)
             : params?.action==='finalise' && params.confirm==='FINALISE VERIFIED MERGE'

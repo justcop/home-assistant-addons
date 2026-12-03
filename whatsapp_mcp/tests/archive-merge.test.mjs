@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { exportTrialSnapshot } from '../../whatsapp_fullsync_trial/trial-export.mjs';
+// The retired trial app is no longer in main. Construct a content-only synthetic fixture here.
 import { mergeStatus,scheduleMerge,runScheduledArchiveMerge,finaliseMerge } from '../archive-merge.mjs';
 
 function createDb(file) {
@@ -25,6 +25,23 @@ function createDb(file) {
     "CREATE TRIGGER messages_au AFTER UPDATE ON messages BEGIN INSERT INTO messages_fts(messages_fts,rowid,text,transcript) VALUES('delete',old.rowid,old.text,old.transcript); INSERT INTO messages_fts(rowid,text,transcript) VALUES(new.rowid,new.text,new.transcript); END;"
   );
   return db;
+}
+function exportTrialSnapshot(storage,transfer){
+  const source=new DatabaseSync(path.join(storage,'whatsapp.db'),{readOnly:true});
+  const output=new DatabaseSync(path.join(transfer,'trial-messages.sqlite'));
+  try{
+    output.exec("CREATE TABLE export_info(schema_version INTEGER,created_at TEXT);INSERT INTO export_info VALUES(1,'synthetic fixture')");
+    for(const table of ['chats','contacts','messages','reactions','privacy_suppressed_messages']){
+      const schema=source.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table).sql;
+      output.exec(schema);
+      const rows=source.prepare('SELECT * FROM '+table).all();
+      if(!rows.length)continue;
+      const cols=Object.keys(rows[0]);
+      const insert=output.prepare('INSERT INTO '+table+'('+cols.join(',')+') VALUES('+cols.map(()=>'?').join(',')+')');
+      for(const row of rows)insert.run(...cols.map(c=>row[c]));
+    }
+    return {messages:output.prepare('SELECT COUNT(*) AS n FROM messages').get().n};
+  }finally{source.close();output.close();}
 }
 function chat(db,id,name) {
   db.prepare('INSERT INTO chats VALUES (?,?,0,100,5,0,NULL,0,NULL)').run(id,name);

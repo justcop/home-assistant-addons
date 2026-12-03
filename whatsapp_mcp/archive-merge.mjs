@@ -122,12 +122,21 @@ function execute(storagePath,transferFile=TRANSFER_FILE,reportFile=REPORT,reques
     working.exec('INSERT OR IGNORE INTO contacts (id,phone_number,lid,name,notify,raw) SELECT id,phone_number,lid,name,notify,raw FROM incoming.contacts');
     working.exec('INSERT OR IGNORE INTO chats (id,name,is_group,last_message_ts,unread_count,archived,muted_until,participant_count,raw) SELECT id,name,is_group,last_message_ts,0,archived,muted_until,participant_count,raw FROM incoming.chats');
 
+    const isPhone=!!working.prepare("SELECT 1 FROM incoming.sqlite_master WHERE type='table' AND name='import_chat_aliases'").get();
+    const aliases=new Map();
+    if(isPhone)for(const r of working.prepare('SELECT chat_id,alias FROM incoming.import_chat_aliases').iterate()){
+      const values=aliases.get(r.chat_id)||[];values.push(r.alias);aliases.set(r.chat_id,values);
+    }
+    const existingIds=isPhone?new Set(working.prepare('SELECT id FROM main.messages').all().map(r=>r.id)):null;
     const insert=working.prepare(
       'INSERT OR IGNORE INTO messages(chat_id,id,sender_id,ts,from_me,kind,text,transcript,quoted_id,status,edited_ts,deleted_ts,media_type,media_sha,raw,ptt,duration_s,transcript_model,transcript_language) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
     );
     let added=0,overlap=0,skippedSuppressed=0;
     for(const row of working.prepare('SELECT * FROM incoming.messages').iterate()) {
-      if(suppressed.has(digest(row.chat_id,row.id))){skippedSuppressed++;continue;}
+      if(suppressed.has(digest(row.chat_id,row.id))||(isPhone&&(aliases.get(row.chat_id)||[]).some(alias=>suppressed.has(digest(alias,row.id))))){skippedSuppressed++;continue;}
+      // Re-check globally unique keys: a newly received message may have arrived
+      // under another JID since the phone preview was generated.
+      if(existingIds?.has(row.id)){overlap++;continue;}
       const deleted=row.deleted_ts!==null;
       const result=insert.run(
         row.chat_id,row.id,row.sender_id,row.ts,row.from_me,row.kind,
@@ -137,7 +146,7 @@ function execute(storagePath,transferFile=TRANSFER_FILE,reportFile=REPORT,reques
         row.raw,row.ptt,row.duration_s,
         deleted?null:row.transcript_model,deleted?null:row.transcript_language
       );
-      if(result.changes)added++;else overlap++;
+      if(result.changes){added++;existingIds?.add(row.id);}else overlap++;
     }
     working.exec(
       'INSERT OR IGNORE INTO reactions(chat_id,message_id,sender_id,emoji,ts) '+
