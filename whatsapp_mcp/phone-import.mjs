@@ -4,12 +4,13 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { mergeStatus, scheduleMerge, runScheduledArchiveMerge, finaliseMerge } from './archive-merge.mjs';
 
-const LIMIT=512*1024*1024;
+const GiB=1024**3;
+export const LIMIT=16*GiB;
+export const CHUNK=4*1024*1024;
+const MAX_RUNTIME=30*60*1000;
 const externalStorage=storage=>storage.startsWith('/media/storage/');
 const validJid=s=>typeof s==='string' && /^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/.test(s) && s!=='13135550002@s.whatsapp.net';
 const hash=(chat,id)=>createHash('sha256').update(chat).update('\0').update(id).digest('hex');
@@ -129,7 +130,7 @@ export function convertPhoneHistory(nativeFile,liveFile,outFile,{ownPhone='',min
 function convertInWorker(native,live,candidate,ownPhone,includeNewChats){
   return new Promise((resolve,reject)=>{
     const worker=new Worker(new URL(import.meta.url),{workerData:{native,live,candidate,ownPhone,includeNewChats}});
-    const timer=setTimeout(()=>{worker.terminate();reject(Error('Phone history analysis timed out'));},300000);
+    const timer=setTimeout(()=>{worker.terminate();reject(Error('Phone history analysis timed out'));},MAX_RUNTIME);
     worker.once('message',v=>{clearTimeout(timer);v.error?reject(Error(v.error)):resolve(v.report);});
     worker.once('error',()=>{clearTimeout(timer);reject(Error('Phone history analysis failed'));});
     worker.once('exit',code=>{clearTimeout(timer);if(code!==0)reject(Error('Phone history analysis failed'));});
@@ -140,50 +141,108 @@ if(!isMainThread&&workerData){
   catch{parentPort.postMessage({error:'Phone database schema, integrity or account overlap validation failed'});}
 }
 const busy=new Set();
+const jobs=new Map();
 export function phoneImportPending(storage){return fs.existsSync(paths(storage).requestFile);}
 export function phoneImportOwnsRollback(storage){
   const p=paths(storage),report=jsonRead(p.reportFile);
   return !!(jsonRead(p.preview)&&report?.success&&report.rollbackPresent&&fs.existsSync(path.join(storage,'.whatsapp-before-trial-merge.sqlite')));
 }
-export function phoneImportStatus(storage){
-  const p=paths(storage);const preview=jsonRead(p.preview);
-  if(!preview)return {busy:busy.has(storage),preview:null,requested:phoneImportPending(storage),rollbackPresent:phoneImportOwnsRollback(storage),report:jsonRead(p.reportFile)};
-  return {busy:busy.has(storage),preview,...mergeStatus(storage,p.transferFile,p.reportFile,p.requestFile)};
+function uploadPaths(p){return {meta:path.join(p.dir,'upload.json'),file:path.join(p.dir,'upload.crypt15')};}
+function getUpload(p){
+  const u=uploadPaths(p),m=jsonRead(u.meta);
+  if(!m||!fs.existsSync(u.file))return null;
+  const stat=fs.lstatSync(u.file);
+  if(!stat.isFile()||stat.isSymbolicLink()||stat.size>m.size)throw Error('Invalid upload state');
+  return {...m,received:stat.size};
 }
-export async function analyzePhoneUpload(storage,req,ownPhone,includeNewChats=false){
-  if(!externalStorage(storage))throw Error('Phone import requires the verified private external Media storage');
-  const p=paths(storage);privateDir(p);
-  if(busy.has(storage)||fs.existsSync(p.requestFile)||fs.existsSync(path.join(storage,'.whatsapp-before-trial-merge.sqlite')))throw Error('An import is already pending or awaiting verification');
-  if(mergeStatus(storage).requested)throw Error('A trial merge is already pending');
-  if(!fs.statfsSync)throw Error('Cannot verify free space');
-  const stat=fs.statfsSync(storage);if(stat.bavail*stat.bsize<4*LIMIT)throw Error('Not enough free space for private import staging');
-  busy.add(storage);let scratch;
+function removeUpload(p){const u=uploadPaths(p);fs.rmSync(u.meta,{force:true});fs.rmSync(u.file,{force:true});}
+function freeBytes(storage){const f=fs.statfsSync(storage);return f.bavail*f.bsize;}
+function diskBudget(storage,size,received=0){
+  const live=fs.statSync(path.join(storage,'whatsapp.db')).size;
+  // Budget encrypted input, decompressed SQLite (up to 8x), exchange,
+  // production staging/rollback, and leave a 1 GiB free-space reserve.
+  const maxPlain=Math.min(8*size,64*GiB);
+  const required=size-received+2*maxPlain+3*live+GiB;
+  if(freeBytes(storage)<required)throw Error('Insufficient external disk space for safe import staging');
+  return maxPlain;
+}
+function assertIdle(storage,p){
+  if(!externalStorage(storage))throw Error('Phone import requires private external Media storage');
+  privateDir(p);
+  if(busy.has(storage)||fs.existsSync(p.requestFile)||fs.existsSync(path.join(storage,'.whatsapp-before-trial-merge.sqlite'))||mergeStatus(storage).requested)throw Error('An import or trial merge is already active');
+}
+export async function readImportBody(req,limit){
+  const chunks=[];let length=0;
+  for await(const chunk of req){length+=chunk.length;if(length>limit)throw Error('Request too large');chunks.push(chunk);}
+  return Buffer.concat(chunks,length);
+}
+export function beginPhoneUpload(storage,{size,fingerprint}={}){
+  const p=paths(storage);assertIdle(storage,p);
+  if(!Number.isSafeInteger(size)||size<=0||size>LIMIT||typeof fingerprint!=='string'||!(/^[a-f0-9]{64}$/.test(fingerprint)))throw Error('Invalid file size or fingerprint');
+  const current=getUpload(p);
+  if(current){
+    if(current.size!==size||current.fingerprint!==fingerprint)throw Error('A different encrypted upload is pending; discard it first');
+    diskBudget(storage,size,current.received);return current;
+  }
+  if(jsonRead(p.preview))throw Error('Discard the existing preview before uploading another backup');
+  diskBudget(storage,size);
+  const u=uploadPaths(p);removeUpload(p);
+  fs.writeFileSync(u.file,Buffer.alloc(0),{flag:'wx',mode:0o600});
+  writeJson(u.meta,{size,fingerprint});
+  jobs.delete(storage);fs.rmSync(p.reportFile,{force:true});
+  return getUpload(p);
+}
+export async function appendPhoneChunk(storage,req,offset,fingerprint){
+  const p=paths(storage);assertIdle(storage,p);
+  const u=getUpload(p);
+  if(!u||u.fingerprint!==fingerprint||offset!==u.received||offset>=u.size)throw Error('Upload offset does not match; refresh and resume');
+  busy.add(storage);
   try{
-    clean(p);fs.rmSync(p.reportFile,{force:true});
-    scratch=fs.mkdtempSync(path.join(p.dir,'scratch-'));fs.chmodSync(scratch,0o700);
-    const encrypted=path.join(scratch,'backup.crypt15'),native=path.join(scratch,'msgstore.db');
-    let prefix=Buffer.alloc(0),key,total=0;
-    const framing=new Transform({transform(chunk,enc,cb){
-      total+=chunk.length;if(total>LIMIT+65)return cb(Error('Upload exceeds 512 MiB limit'));
-      if(key)return cb(null,chunk);
-      prefix=Buffer.concat([prefix,chunk]);if(prefix.length<65)return cb();
-      key=prefix.subarray(0,64).toString('ascii');if(!/^[0-9a-fA-F]{64}$/.test(key)||prefix[64]!==10)return cb(Error('Invalid 64-character encryption key'));
-      const remaining=prefix.subarray(65);prefix.fill(0,0,65);prefix=Buffer.alloc(0);cb(null,remaining);
-    }});
-    await pipeline(req,framing,fs.createWriteStream(encrypted,{mode:0o600,flags:'wx'}));
-    if(!key||total<=65)throw Error('Missing encrypted database');
-    await new Promise((resolve,reject)=>{
-      const child=spawn('/opt/wa-phone-import/bin/python',['/opt/whatsapp-addon/phone-decrypt.py',encrypted,native],{stdio:['pipe','ignore','ignore'],timeout:300000});
-      child.once('error',()=>reject(Error('Local decryption could not start')));
-      child.once('exit',code=>code===0?resolve():reject(Error('Could not authenticate/decrypt this crypt15 backup; check the key and select a full backup')));
-      child.stdin.on('error',()=>{});child.stdin.end(key+'\n');key=null;
-    });
-    if(fs.statSync(native).size>2*LIMIT)throw Error('Decrypted database exceeds supported limit');
-    const candidate=path.join(scratch,'exchange.sqlite');
-    const preview=await convertInWorker(native,path.join(storage,'whatsapp.db'),candidate,ownPhone,includeNewChats);
-    clean(p);fs.renameSync(candidate,p.transferFile);writeJson(p.preview,preview);
-    return phoneImportStatus(storage);
-  }finally{if(scratch)fs.rmSync(scratch,{recursive:true,force:true});busy.delete(storage);}
+    const expected=Math.min(CHUNK,u.size-offset);
+    const data=await readImportBody(req,expected);
+    if(data.length!==expected)throw Error('Incomplete upload chunk; retry');
+    if(freeBytes(storage)<GiB+data.length)throw Error('External disk reserve reached');
+    const fd=fs.openSync(uploadPaths(p).file,'a');
+    try{let written=0;while(written<data.length)written+=fs.writeSync(fd,data,written,data.length-written);fs.fsyncSync(fd);}
+    catch(e){fs.ftruncateSync(fd,offset);throw e;}
+    finally{fs.closeSync(fd);}
+    return getUpload(p);
+  }finally{busy.delete(storage);}
+}
+export function startPhoneAnalysis(storage,key,ownPhone,includeNewChats=false){
+  const p=paths(storage);assertIdle(storage,p);
+  const u=getUpload(p);
+  if(!u||u.received!==u.size||typeof key!=='string'||!(/^[0-9a-fA-F]{64}$/.test(key)))throw Error('Upload is incomplete or key is invalid');
+  const maxPlain=diskBudget(storage,u.size,u.received);
+  busy.add(storage);jobs.set(storage,{state:'decrypting'});
+  // The private app owns this job; HTTP requests return immediately, and
+  // the client polls status. The key is never stored on disk.
+  void (async()=>{
+    let scratch;
+    try{
+      scratch=fs.mkdtempSync(path.join(p.dir,'scratch-'));fs.chmodSync(scratch,0o700);
+      const native=path.join(scratch,'msgstore.db');
+      await new Promise((resolve,reject)=>{
+        const child=spawn('/opt/wa-phone-import/bin/python',['/opt/whatsapp-addon/phone-decrypt.py',uploadPaths(p).file,native,String(maxPlain)],{stdio:['pipe','ignore','ignore'],timeout:MAX_RUNTIME,killSignal:'SIGKILL'});
+        child.once('error',()=>reject(Error('Local decryption could not start')));
+        child.once('exit',code=>code===0?resolve():reject(Error('Could not authenticate/decrypt backup; check key, format or disk limit')));
+        child.stdin.on('error',()=>{});child.stdin.end(key+'\n');key=null;
+      });
+      if(fs.statSync(native).size>maxPlain)throw Error('Decrypted database exceeds safe staging limit');
+      jobs.set(storage,{state:'analysing'});
+      const candidate=path.join(scratch,'exchange.sqlite');
+      const preview=await convertInWorker(native,path.join(storage,'whatsapp.db'),candidate,ownPhone,includeNewChats);
+      clean(p);fs.renameSync(candidate,p.transferFile);writeJson(p.preview,preview);
+      removeUpload(p);jobs.set(storage,{state:'ready'});
+    }catch(e){jobs.set(storage,{state:'failed',error:'Analysis failed: check the key, supported format, account overlap and external disk space. The encrypted upload is retained for retry.'});}
+    finally{key=null;if(scratch)fs.rmSync(scratch,{recursive:true,force:true});busy.delete(storage);}
+  })();
+  return {accepted:true};
+}
+export function phoneImportStatus(storage){
+  const p=paths(storage);const preview=jsonRead(p.preview);const upload=getUpload(p);const job=jobs.get(storage)||null;
+  if(!preview)return {busy:busy.has(storage),preview:null,upload,job,requested:phoneImportPending(storage),rollbackPresent:phoneImportOwnsRollback(storage),report:jsonRead(p.reportFile)};
+  return {busy:busy.has(storage),preview,upload,job,...mergeStatus(storage,p.transferFile,p.reportFile,p.requestFile)};
 }
 export function preparePhoneImport(storage){
   const p=paths(storage);if(busy.has(storage)||mergeStatus(storage).requested)throw Error('Another import is pending');
@@ -192,7 +251,7 @@ export function preparePhoneImport(storage){
 }
 export function cancelPhoneImport(storage){
   const p=paths(storage);if(busy.has(storage)||fs.existsSync(p.requestFile)||fs.existsSync(path.join(storage,'.whatsapp-before-trial-merge.sqlite')))throw Error('Cannot discard an active or merged import');
-  clean(p);return {discarded:true};
+  clean(p);removeUpload(p);jobs.delete(storage);fs.rmSync(p.reportFile,{force:true});return {discarded:true};
 }
 export function runScheduledPhoneImport(storage){
   const p=paths(storage);if(!fs.existsSync(p.dir))return null;

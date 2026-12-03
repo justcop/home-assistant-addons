@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { mergeStatus, scheduleMerge, finaliseMerge } from './archive-merge.mjs';
-import { phoneImportStatus, phoneImportPending, phoneImportOwnsRollback, analyzePhoneUpload, preparePhoneImport, cancelPhoneImport, finalisePhoneImport } from './phone-import.mjs';
+import { phoneImportStatus, phoneImportPending, phoneImportOwnsRollback, beginPhoneUpload, appendPhoneChunk, startPhoneAnalysis, readImportBody, preparePhoneImport, cancelPhoneImport, finalisePhoneImport } from './phone-import.mjs';
 import { historyRecoveryStatus, setHistoryRecovery } from './history-recovery.mjs';
 
 const UI_DIR = fileURLToPath(new URL('./archive-ui/', import.meta.url));
@@ -84,9 +84,15 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
         if(req.method!=='POST'||req.headers['x-whatsapp-phone-import']!=='1')return send(res,403,'Private admin action required');
         try {
           switch(url.pathname){
-            case '/api/phone-import/analyze':
+            case '/api/phone-import/begin':
+              if(!String(req.headers['content-type']||'').startsWith('application/json'))return send(res,415,'JSON required');
+              return reply(200,beginPhoneUpload(storagePath,JSON.parse((await readImportBody(req,512)).toString())));
+            case '/api/phone-import/chunk':
               if(req.headers['content-type']!=='application/octet-stream')return send(res,415,'Binary upload required');
-              return reply(200,await analyzePhoneUpload(storagePath,req,configuredPhoneNumber,req.headers['x-whatsapp-include-new-chats']==='1'));
+              return reply(200,await appendPhoneChunk(storagePath,req,Number(req.headers['x-whatsapp-upload-offset']),req.headers['x-whatsapp-upload-fingerprint']));
+            case '/api/phone-import/analyze':
+              if(!String(req.headers['content-type']||'').startsWith('application/json'))return send(res,415,'JSON required');
+              return reply(202,startPhoneAnalysis(storagePath,JSON.parse((await readImportBody(req,512)).toString()).key,configuredPhoneNumber,req.headers['x-whatsapp-include-new-chats']==='1'));
             case '/api/phone-import/prepare':
               if(req.headers['x-whatsapp-import-confirm']!=='IMPORT PHONE HISTORY')return send(res,400,'Explicit confirmation required');
               return reply(200,preparePhoneImport(storagePath));
