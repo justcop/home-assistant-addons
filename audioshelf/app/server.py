@@ -602,25 +602,29 @@ def create_app(options=None):
 
     def lastfm_owner():
         if not g.identity or g.identity['role'] != 'owner':
-            raise AppError('Owner access is required to connect or import Last.fm.', 403)
+            raise AppError('Owner access is required to connect or import ListenBrainz.', 403)
 
+    @app.get('/api/listenbrainz/status')
     @app.get('/api/lastfm/status')
     def lastfm_status():
         lastfm_owner()
         return jsonify(lastfm_import.status(store, g.account['id']))
 
+    @app.post('/api/listenbrainz/connect')
     @app.post('/api/lastfm/connect')
     def lastfm_connect():
         lastfm_owner()
         body = request.json
         return jsonify(lastfm_import.connect(store, body.get('username'), body.get('api_key')))
 
+    @app.post('/api/listenbrainz/disconnect')
     @app.post('/api/lastfm/disconnect')
     def lastfm_disconnect():
         lastfm_owner()
         lastfm_import.disconnect(store, g.account['id'])
         return jsonify(lastfm_import.status(store, g.account['id']))
 
+    @app.get('/api/listenbrainz/albums')
     @app.get('/api/lastfm/albums')
     def lastfm_albums():
         lastfm_owner()
@@ -628,6 +632,7 @@ def create_app(options=None):
         albums = lastfm_import.preview(store, period)
         return jsonify(albums=albums, total=len(albums), period=period)
 
+    @app.post('/api/listenbrainz/import')
     @app.post('/api/lastfm/import')
     def lastfm_start_import():
         lastfm_owner()
