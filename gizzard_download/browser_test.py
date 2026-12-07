@@ -334,10 +334,15 @@ def main():
     DEST.mkdir(parents=True, exist_ok=True)
     INBOX.mkdir(parents=True, exist_ok=True)
     report_path = DEST / ".catalogue-progress.json"
-    permission = INBOX / "bandcamp-batch-authorized.txt"
-    if not permission.is_file() or permission.read_text().strip() != "I confirm Bandcamp permits this automated batch":
-        print("Batch not started: Bandcamp restricts automated scraping. Confirm platform permission before enabling batch mode.", flush=True)
-        print(f"Permission confirmation file: {permission}", flush=True)
+    options_path = Path("/data/options.json")
+    options = json.loads(options_path.read_text()) if options_path.is_file() else {}
+    if options.get("mode", "offline_import") != "authorized_batch":
+        print("Offline import mode: no Bandcamp requests will be made.", flush=True)
+        from download import main as offline_main
+        return offline_main()
+    reference = str(options.get("bandcamp_permission_reference", "")).strip()
+    if options.get("bandcamp_permission_confirmed") is not True or not reference:
+        print("Batch not started: explicit Bandcamp permission and its reference are required. No network requests made.", flush=True)
         return 0
     catalogue = "https://kinggizzard.bandcamp.com/music"
     # Use only ordinary visible album links on the artist catalogue.
