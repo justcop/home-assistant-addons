@@ -78,9 +78,9 @@
     "image": "ghcr.io/justcop/work-audit-{arch}"
   },
   "gizzard_download": {
-    "sha": "cf76bdcd6ea58d9c1159bb2cce4c6da1c595bd69",
-    "compatibility": "837e36b99cbe84367d4b4a33008674f964cad2c51d402f3ef8506207052f7e1b",
-    "version": "0.1.14",
+    "sha": "439f781f58b37fdbc97871b84037ac86ce2a9afb",
+    "compatibility": "127d194bdbee390e5a2b4da76ce13b5c313d467b310908c4e68057bbf1f1b8df",
+    "version": "0.1.15",
     "image": "ghcr.io/justcop/gizzard-download-{arch}"
   }
 }
