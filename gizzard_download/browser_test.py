@@ -104,9 +104,30 @@ def main():
             check()
             # Never select a payment method or click a purchase button.
             stage("select free computer download")
-            free = button_or_link(page, re.compile(r"^download to your computer$", re.I))
-            if not free.is_enabled():
-                raise RuntimeError("Zero-price download not enabled")
+            # The price dialog can update asynchronously after blur.
+            # Allow only clearly labelled download controls, never purchase/payment.
+            free = None
+            pattern = re.compile(r"^(?:download(?: now| to your computer)?|free download|download for free|get (?:the )?album for free)(?:[.!])?$", re.I)
+            for _ in range(20):
+                check()
+                candidates = page.get_by_role("button", name=pattern).or_(page.get_by_role("link", name=pattern))
+                matches = [c for c in candidates.all() if c.is_visible() and c.is_enabled()]
+                if len(matches) == 1:
+                    free = matches[0]
+                    break
+                page.wait_for_timeout(500)
+            if free is None:
+                for scope in [page.get_by_role("dialog"), page]:
+                    for role in ("button", "link"):
+                        controls = [(c.inner_text() or c.get_attribute("aria-label") or "").strip()[:100]
+                                    for c in scope.get_by_role(role).all() if c.is_visible()]
+                        print("Visible checkout", role, "labels:", [x for x in controls if x][:60], flush=True)
+                if any(c.is_visible() for c in page.locator("input[type=email]").all()):
+                    raise RuntimeError("Email confirmation required; no address submitted")
+                raise RuntimeError("No unique explicit free-download control found")
+            if price.input_value().strip() not in ("0", "0.00", "0.0"):
+                raise RuntimeError("Checkout price no longer zero; stopping")
+            print("Selected free checkout control:", free.inner_text()[:120], flush=True)
             free.click()
             # The ordinary checkout can open another tab or update the current page.
             target = None
