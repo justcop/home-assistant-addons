@@ -21,6 +21,29 @@ def visible_one(locator):
 def button_or_link(page, pattern):
     return visible_one(page.get_by_role("button", name=pattern).or_(page.get_by_role("link", name=pattern)))
 
+def dismiss_overlays(page):
+    # Use the site's visible controls, never remove overlays or force a click.
+    footer = page.locator("page-footer")
+    for pattern in (
+        r"^(reject all(?: cookies)?|reject|decline(?: all)?|only (?:use )?(?:essential|necessary)(?: cookies)?|necessary cookies only|do not accept|no thanks|no,? thank you)$",
+        r"^(dismiss|close|not now|maybe later|continue without accepting)$",
+    ):
+        for scope in (footer, page.get_by_role("dialog"), page):
+            controls = scope.get_by_role("button", name=re.compile(pattern, re.I)).or_(
+                scope.get_by_role("link", name=re.compile(pattern, re.I)))
+            candidates = [c for c in controls.all() if c.is_visible() and c.is_enabled()]
+            if len(candidates) == 1:
+                print("Dismissing overlay via visible control:", candidates[0].inner_text()[:120], flush=True)
+                candidates[0].click(timeout=5000)
+                page.wait_for_timeout(350)
+                break
+    # Footer-specific diagnostics if still blocked; no cookies, tokens or raw HTML in logs.
+    if footer.count():
+        print("Footer controls:", [
+            (b.inner_text() or b.get_attribute("aria-label") or "")[:100]
+            for b in footer.get_by_role("button").all() if b.is_visible()
+        ][:20], flush=True)
+
 def stage(name):
     print("Browser stage:", name, flush=True)
 
@@ -34,7 +57,7 @@ def main():
         return 0
     with tempfile.TemporaryDirectory(prefix=".browser-", dir=INBOX) as work, sync_playwright() as p:
         browser = p.chromium.launch(headless=True, downloads_path=work)
-        context = browser.new_context(accept_downloads=True)
+        context = browser.new_context(accept_downloads=True, viewport={"width": 1440, "height": 1000})
         context.set_default_timeout(20000)
         page = context.new_page()
         blocked = []
@@ -61,8 +84,18 @@ def main():
             check()
             if not response or response.status != 200:
                 raise RuntimeError("Album page did not load successfully")
+            stage("dismiss normal site overlays")
+            page.wait_for_timeout(1000)
+            dismiss_overlays(page)
+            check()
             stage("open normal digital album checkout")
-            button_or_link(page, re.compile(r"^buy digital album$", re.I)).click()
+            buy = button_or_link(page, re.compile(r"^buy digital album$", re.I))
+            try:
+                buy.click(timeout=5000)
+            except PWTimeout:
+                dismiss_overlays(page)
+                check()
+                buy.click(timeout=10000)
             stage("set name-your-price to zero")
             price = page.locator("input[name='price'], input[name='amount'], input#userPrice, input#price, input[id*='price' i], input[class*='price' i]")
             price = visible_one(price)
@@ -90,6 +123,8 @@ def main():
             host = urlparse(target.url).hostname or ""
             if not (host == "bandcamp.com" or host.endswith(".bandcamp.com")):
                 raise RuntimeError("Unexpected download page host")
+            dismiss_overlays(target)
+            check()
             stage("choose FLAC")
             selects = [x for x in target.locator("select").all() if x.is_visible() and any(
                 "FLAC" in option.inner_text().upper() for option in x.locator("option").all())]
@@ -126,7 +161,7 @@ def main():
             print(f"Browser download succeeded: {status} -> {folder}", flush=True)
             return 0
         except Exception as exc:
-            print(f"Browser test stopped: {type(exc).__name__}: {exc}", flush=True)
+            print(f"Browser test stopped: {type(exc).__name__}: {str(exc).splitlines()[0]}", flush=True)
             return 1
         finally:
             context.close()
