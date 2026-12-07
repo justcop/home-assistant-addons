@@ -76,5 +76,11 @@
     "compatibility": "c743a9aee87a32fd1150812f8653c11e85b0e0c6eb7cc3f38a69d45be66d3ada",
     "version": "0.1.1",
     "image": "ghcr.io/justcop/work-audit-{arch}"
+  },
+  "gizzard_download": {
+    "sha": "29d08e2603ca713beebc722440debc8df4f1fdb5",
+    "compatibility": "708796ea60f2a113ce7fcc141472a790af12ef5e218f63aaca7688720d266211",
+    "version": "0.1.1",
+    "image": "ghcr.io/justcop/gizzard-download-{arch}"
   }
 }
