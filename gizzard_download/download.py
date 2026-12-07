@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urljoin
 
 import requests
+from free_bandcamp_downloader.bandcamp_http_adapter import BandcampHTTPAdapter
 from free_bandcamp_downloader.bc_free_downloader import BCFreeDownloader, BCFreeDownloaderOptions
 
 BASE = Path("/media/storage")
@@ -19,10 +20,14 @@ MIN_FREE = 2 * 1024**3
 MAX_ALBUM = 4 * 1024**3
 
 
-def get(session, url, **kwargs):
+def get(session, url, *, stage, **kwargs):
     if urlparse(url).scheme != "https":
         raise ValueError("Refusing non-HTTPS download")
+    print(f"Request stage: {stage}; host: {urlparse(url).hostname}", flush=True)
     response = session.get(url, timeout=(15, 90), **kwargs)
+    print(f"Response stage: {stage}; HTTP {response.status_code}; host: {urlparse(response.url).hostname}; content type: {response.headers.get('content-type', 'unknown')}", flush=True)
+    if response.status_code in (401, 403, 429):
+        print("Access restriction encountered; no retry or alternate route.", flush=True)
     response.raise_for_status()
     return response
 
@@ -48,13 +53,13 @@ def archive_one(session, free_url, folder, album_id, source):
     with tempfile.TemporaryDirectory(prefix=".partial-", dir=DEST) as tmp:
         temp = Path(tmp)
         from bs4 import BeautifulSoup
-        page = get(session, urljoin(source, free_url))
+        page = get(session, urljoin(source, free_url), stage="official free download page")
         soup = BeautifulSoup(page.text, "html.parser")
         items = json.loads(soup.find("div", id="pagedata")["data-blob"])["digital_items"]
         item = next(x for x in items if int(x["item_id"]) == album_id and x["type"] == "album")
         url = item["downloads"]["flac"]["url"]
         archive = temp / "album.zip"
-        with get(session, url, stream=True) as response:
+        with get(session, url, stage="official audio archive", stream=True) as response:
             size = int(response.headers.get("content-length", "0"))
             if size > MAX_ALBUM:
                 raise ValueError("Album exceeds size limit")
@@ -83,19 +88,17 @@ def main():
         raise RuntimeError("Less than 2 GiB free on storage")
     DEST.mkdir(parents=True, exist_ok=True)
     session = requests.Session()
+    session.mount("https://", BandcampHTTPAdapter(max_retries=0))
     from bs4 import BeautifulSoup
-    catalogue = BeautifulSoup(get(session, CATALOGUE).text, "html.parser")
-    releases = BCFreeDownloader.get_label_info(catalogue)["releases"]
-    urls = sorted({r["url"] for r in releases if urlparse(r["url"]).hostname == ARTIST
-                   and urlparse(r["url"]).path.startswith("/album/")})
-    if not urls:
-        raise RuntimeError("No albums found; catalogue format may have changed")
+    # One known public album, no catalogue scraping or bulk retries.
+    urls = ["https://kinggizzard.bandcamp.com/album/12-bar-bruise"]
+    print("Single-album diagnostic; no automatic bulk downloads.", flush=True)
     print(f"Found {len(urls)} official album URLs. Destination: {DEST}", flush=True)
     summary = {"downloaded": [], "already_present": [], "requires_manual_download": [], "failed": []}
     for index, source in enumerate(urls, 1):
         try:
             print(f"[{index}/{len(urls)}] {source}", flush=True)
-            page = BeautifulSoup(get(session, source).text, "html.parser")
+            page = BeautifulSoup(get(session, source, stage="public album page").text, "html.parser")
             info = BCFreeDownloader.get_album_info(page)["tralbum_data"]
             current = info["current"]
             album_id = int(current["id"])
@@ -107,7 +110,7 @@ def main():
             free_url = info.get("freeDownloadPage")
             if not free_url or not info.get("hasAudio"):
                 summary["requires_manual_download"].append(source)
-                print("No direct free album download; skipping.", flush=True)
+                print("No direct free album download; normal checkout or email may be required; skipping.", flush=True)
                 continue
             archive_one(session, free_url, folder, album_id, source)
             summary["downloaded"].append(source)
@@ -126,13 +129,13 @@ def main():
             time.sleep(3)
     summary["catalogue_count"] = len(urls)
     summary["not_processed"] = len(urls) - sum(len(summary[k]) for k in ("downloaded", "already_present", "requires_manual_download", "failed"))
-    report = DEST / ".download-report.json"
-    temp_report = DEST / ".download-report.tmp"
+    report = DEST / ".diagnostic-report.json"
+    temp_report = DEST / ".diagnostic-report.tmp"
     temp_report.write_text(json.dumps(summary, indent=2))
     os.replace(temp_report, report)
     print(json.dumps({k: len(v) if isinstance(v, list) else v for k, v in summary.items()}), flush=True)
     if summary["failed"] or summary["requires_manual_download"] or summary["not_processed"]:
-        print("Incomplete: see .download-report.json", flush=True)
+        print("Incomplete: see .diagnostic-report.json", flush=True)
         return 1
     return 0
 
