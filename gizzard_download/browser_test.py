@@ -250,13 +250,33 @@ def main():
                 print("Selected FLAC through visible controls.", flush=True)
                 check()
                 stage("click official download button")
-                download_controls = target.get_by_role("button", name=re.compile(r"^download now$", re.I)).or_(
-                    target.get_by_role("link", name=re.compile(r"^download now$", re.I))).or_(
-                    target.locator("a, button").filter(has_text=re.compile(r"^download now$", re.I)))
-                control = visible_one(download_controls)
-                with target.expect_download(timeout=45000) as event:
-                    control.click()
-                download = event.value
+                # Official format selection may initiate a download itself, or
+                # render an ordinary link labelled Download rather than Download Now.
+                control = None
+                label = re.compile(r"^download(?: now| album| flac)?(?:\\s*\\([^)]*\\))?$", re.I)
+                for _ in range(20):
+                    check()
+                    if received:
+                        break
+                    candidates = target.get_by_role("button", name=label).or_(
+                        target.get_by_role("link", name=label)).or_(
+                        target.locator("a, button").filter(has_text=label))
+                    matches = [c for c in candidates.all() if c.is_visible() and c.is_enabled()]
+                    if len(matches) == 1:
+                        control = matches[0]
+                        break
+                    target.wait_for_timeout(500)
+                if received:
+                    download = received[0]
+                elif control is not None:
+                    print("Official download control:", control.inner_text()[:120], flush=True)
+                    with target.expect_download(timeout=45000) as event:
+                        control.click()
+                    download = event.value
+                else:
+                    print("Final download page text:", target.locator("body").inner_text()[:2000], flush=True)
+                    print("Final download control structure:", target.locator("body").evaluate("""el => Array.from(el.querySelectorAll('a, button, input, [role], span, div')).filter(n => n.getClientRects().length && /download|FLAC/i.test(n.innerText || n.value || '') && (n.innerText || n.value || '').length < 180).map(n => ({tag:n.tagName,role:n.getAttribute('role'),text:n.innerText || (['submit','button'].includes(n.type) ? n.value : ''),cursor:getComputedStyle(n).cursor})).slice(-40)"""), flush=True)
+                    raise RuntimeError("No unique visible official download control found")
             failure = download.failure()
             check()
             if failure:
