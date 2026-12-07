@@ -77,12 +77,45 @@ class ImportTests(unittest.TestCase):
         ranges=[p for path,p in self.client.requests if p]
         self.assertEqual(ranges[0]['endDate'],ranges[1]['startDate'])
 
+    def test_sync_prunes_missing_and_deleted_accounts_but_keeps_history(self):
+        self.client.accounts.extend([
+            dict(self.client.accounts[0],uid='deleted-bank'),
+            dict(self.client.accounts[0],uid='closed-bank',closed=True),
+        ])
+        self.sync()
+        self.hub.map_account('source-bank','bank',1)
+        original=self.store.read()
+        self.client.accounts=[
+            dict(self.client.accounts[1],deleted=True),
+            self.client.accounts[2],
+            dict(self.client.accounts[0],uid='new-bank'),
+        ]
+        self.sync()
+        self.assertIsNone(self.hub.status()['job']['error'])
+        self.assertEqual({a['uid'] for a in self.hub.accounts()},{'closed-bank','new-bank'})
+        self.assertEqual(self.store.export()['moneyhub']['mappings'],[])
+        self.assertEqual(self.hub.transactions()['total'],1)
+        self.assertEqual(self.store.read(),original)
+        self.assertIn('2 removed source accounts purged',self.hub.status()['job']['message'])
+        self.hub.map_account('new-bank','bank',1)
+        self.sync()
+        self.assertEqual(self.store.export()['moneyhub']['mappings'][0]['uid'],'new-bank')
+
+    def test_empty_complete_account_inventory_purges_sources_only(self):
+        self.sync()
+        self.hub.map_account('source-bank','bank',1)
+        self.client.accounts=[]
+        self.sync()
+        self.assertEqual(self.hub.accounts(),[])
+        self.assertEqual(self.store.export()['moneyhub']['mappings'],[])
+        self.assertEqual(self.hub.transactions()['total'],1)
+
     def test_partial_provider_failure_keeps_previous_data(self):
         self.sync()
         before=self.store.export()
         self.client.requests=[]
         self.client.fail_on=3
-        self.client.accounts[0]['currentBalance']['amount']=999
+        self.client.accounts=[]
         self.client.txns.append(dict(self.client.txns[0],uid='new-tx'))
         self.sync(65)
         self.assertTrue(self.hub.status()['job']['error'])

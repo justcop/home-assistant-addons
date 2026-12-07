@@ -349,6 +349,11 @@ class Moneyhub:
             accounts=[account_record(r) for r in self.client.records('/apiv2/accounts')]
             if len({a['uid'] for a in accounts})!=len(accounts):
                 raise LifeStageError('LifeStage returned duplicate account IDs.')
+            # The validated accounts endpoint is a full inventory, unlike the
+            # date-limited transactions endpoint. Deleted tombstones are not
+            # live accounts; closed accounts still returned by LifeStage are.
+            accounts=[a for a in accounts if not a['raw'].get('deleted')]
+            live_ids={a['uid'] for a in accounts}
             transactions={}
             cursor=first
             while cursor<=last:
@@ -368,13 +373,20 @@ class Moneyhub:
             with closing(self.connect()) as con, con:
                 con.execute('BEGIN IMMEDIATE')
                 old={r[0] for r in con.execute('SELECT uid FROM mh_transactions')}
+                stale_ids={r[0] for r in con.execute('SELECT uid FROM mh_accounts')}-live_ids
+                # Prune the source inventory and release its mappings in the
+                # same transaction as the validated pull. Never delete ledger
+                # accounts, snapshots or historical transactions.
+                con.executemany('DELETE FROM mh_mapping WHERE uid=?', ((uid,) for uid in stale_ids))
+                con.executemany('DELETE FROM mh_accounts WHERE uid=?', ((uid,) for uid in stale_ids))
                 insert_records(con,accounts,transactions.values())
                 set_meta(con,'last_sync',stamp())
                 set_meta(con,'last_range',{'start':first.isoformat(),'end':last.isoformat()})
                 set_meta(con,'owner_hash',self.client.owner_hash)
             added=len(set(transactions)-old)
+            removed=f' {len(stale_ids)} removed source accounts purged.' if stale_ids else ''
             with self.state_lock:
-                self.job={'running':False,'message':f'Sync complete. {added} new transactions, {len(transactions)-added} refreshed.','error':None}
+                self.job={'running':False,'message':f'Sync complete. {added} new transactions, {len(transactions)-added} refreshed.{removed}','error':None}
         except Reauthenticate as exc:
             self.client.forget()
             with self.state_lock:
