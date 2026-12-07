@@ -12,6 +12,12 @@ stage: experimental
 map:
 - type: media
   read_only: false
-options: {}
-schema: {}
+options:
+  mode: offline_import
+  bandcamp_permission_confirmed: false
+  bandcamp_permission_reference: ""
+schema:
+  mode: list(offline_import|authorized_batch)
+  bandcamp_permission_confirmed: bool
+  bandcamp_permission_reference: str?
 image: ghcr.io/justcop/gizzard-download-{arch}
