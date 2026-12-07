@@ -23,8 +23,15 @@ def normalized(value):
     return re.sub(r"[^a-z0-9]", "", value.casefold())
 
 
-def artist_matches(value):
-    return normalized(value).replace("and", "") == ARTIST.replace("and", "")
+def artist_matches(value, album=""):
+    credit = normalized(value).replace("and", "")
+    primary = ARTIST.replace("and", "")
+    if credit == primary:
+        return True
+    # Explicitly allow the official collaboration only for this album.
+    if normalized(album) == "sketchesofbrunswickeast":
+        return credit in {primary + "mildhighclub", "mildhighclub" + primary, primary + "withmildhighclub", primary + "xmildhighclub"}
+    return False
 
 
 def safe_name(value):
@@ -80,7 +87,8 @@ def import_one(archive):
             tags = FLAC(track)
             artist = tags.get("albumartist", []) or tags.get("artist", [])
             album = tags.get("album", [])
-            if not any(artist_matches(a) for a in artist) or not album:
+            if not album or not any(artist_matches(a, album[0]) for a in artist + tags.get("artist", [])):
+                print(f"Rejected tags: album={album!r}, artist={artist!r}", flush=True)
                 raise ValueError("Missing album tags or unexpected artist")
             albums.add(album[0])
         if len(albums) != 1:
