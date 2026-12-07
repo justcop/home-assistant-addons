@@ -64,12 +64,25 @@ def identifier(value):
     return value
 
 
-def text_value(value, limit=10000):
+def text_value(value, limit=10000, *, field='text'):
     if value is None:
         return ''
     if not isinstance(value, str) or len(value)>limit:
-        raise LifeStageError('LifeStage returned an invalid text field.')
+        raise LifeStageError(f'LifeStage returned an invalid {field} field ({type(value).__name__}).')
     return value
+
+
+def display_value(value, limit=10000):
+    """Normalize descriptive provider metadata without dropping the raw value.
+
+    This is never used for identifiers, currency, account type, dates or amounts.
+    Structured metadata is represented as JSON rather than guessed at.
+    """
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        value = json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    return value if len(value) <= limit else value[:limit-1] + '…'
 
 
 def amount(value):
@@ -85,7 +98,7 @@ def amount(value):
 
 
 def day_value(value):
-    text=text_value(value)
+    text=text_value(value, field='date')
     try:
         return date.fromisoformat(text[:10]).isoformat()
     except ValueError:
@@ -98,9 +111,9 @@ def account_record(row):
     current=row.get('currentBalance') or {}
     if not isinstance(current, dict):
         raise LifeStageError('Invalid LifeStage balance.')
-    return {'uid': identifier(row.get('uid')), 'name': text_value(row.get('accountName')),
-            'bank': text_value(row.get('bankName')), 'type': text_value(row.get('type')),
-            'currency': text_value(row.get('currency')), 'balance': amount(current['amount']) if current.get('amount') is not None else None,
+    return {'uid': identifier(row.get('uid')), 'name': display_value(row.get('accountName')),
+            'bank': display_value(row.get('bankName')), 'type': text_value(row.get('type'), field='account type'),
+            'currency': text_value(row.get('currency'), field='currency'), 'balance': amount(current['amount']) if current.get('amount') is not None else None,
             'balance_date': day_value(current['date']) if current.get('date') else None,
             'closed': bool(row.get('deleted') or row.get('closed') or row.get('deletedConnection')),
             'raw': row}
@@ -111,9 +124,9 @@ def transaction_record(row):
         raise LifeStageError('Invalid LifeStage transaction.')
     return {'uid': identifier(row.get('uid')), 'account_uid': identifier(row.get('accountUid')),
             'date': day_value(row.get('date')), 'amount': amount(row.get('amount')),
-            'currency': text_value(row.get('currency')), 'description': text_value(row.get('description')),
-            'merchant': text_value(row.get('merchantName')), 'category': text_value(row.get('categoryId')),
-            'status': text_value(row.get('status')), 'deleted': bool(row.get('deleted')), 'raw': row}
+            'currency': text_value(row.get('currency'), field='currency'), 'description': display_value(row.get('description')),
+            'merchant': display_value(row.get('merchantName')), 'category': display_value(row.get('categoryId')),
+            'status': display_value(row.get('status')), 'deleted': bool(row.get('deleted')), 'raw': row}
 
 
 def export_data(con):

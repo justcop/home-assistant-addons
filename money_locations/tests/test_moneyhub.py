@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from server import Store, apply_action
 from lifestage import LifeStageClient, LifeStageError, Reauthenticate, derive_intermediate_secret, NoRedirects
-from moneyhub import Moneyhub, today
+from moneyhub import Moneyhub, today, account_record
 from model import blank_state, problems
 
 
@@ -87,6 +87,23 @@ class ImportTests(unittest.TestCase):
         self.sync(65)
         self.assertTrue(self.hub.status()['job']['error'])
         self.assertEqual(self.store.export(),before)
+
+    def test_structured_descriptive_fields_sync_and_preserve_raw(self):
+        self.client.accounts[0]['bankName']={'name':'Fixture bank'}
+        self.client.txns[0].update(categoryId=42, merchantName={'name':'Merchant'},
+                                    description='x'*10001, status=['posted'])
+        self.sync()
+        self.assertIsNone(self.hub.status()['job']['error'])
+        stored=self.hub.transactions()['items'][0]
+        self.assertEqual(stored['category'],'42')
+        self.assertEqual(len(stored['description']),10000)
+        self.assertEqual(self.store.export()['moneyhub']['transactions'][0],self.client.txns[0])
+        self.assertEqual(self.store.export()['moneyhub']['accounts'][0],self.client.accounts[0])
+
+    def test_invalid_currency_still_rejected(self):
+        row=dict(self.client.accounts[0],currency={'code':'GBP'})
+        with self.assertRaisesRegex(LifeStageError,'currency field'):
+            account_record(row)
 
     def test_malformed_transaction_is_atomic(self):
         self.sync()
