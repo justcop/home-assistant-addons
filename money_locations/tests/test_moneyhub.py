@@ -101,6 +101,24 @@ class ImportTests(unittest.TestCase):
         self.sync()
         self.assertEqual(self.store.export()['moneyhub']['mappings'][0]['uid'],'new-bank')
 
+    def test_tax_placeholders_pruned_but_real_zero_balance_accounts_retained(self):
+        shell={'uid':'tax-shell','type':'tax','currency':'GBP'}
+        closed_shell=dict(shell,uid='closed-shell',closed=True)
+        real_tax=dict(shell,uid='real-tax',accountName='Tax account')
+        zero_tax=dict(shell,uid='zero-tax',currentBalance={'amount':0})
+        self.client.accounts.extend([shell,closed_shell,real_tax,zero_tax])
+        self.client.accounts[0]['currentBalance']['amount']=0
+        # Simulate placeholders left in storage by an earlier app version.
+        with sqlite3.connect(self.path) as con:
+            con.execute('INSERT INTO mh_accounts VALUES(?,?)',
+                        (shell['uid'],json.dumps(account_record(shell))))
+        self.sync()
+        self.assertIsNone(self.hub.status()['job']['error'])
+        self.assertEqual({a['uid'] for a in self.hub.accounts()},
+                         {'source-bank','real-tax','zero-tax'})
+        self.assertEqual(self.hub.transactions()['total'],1)
+        self.assertIn('1 removed source accounts purged',self.hub.status()['job']['message'])
+
     def test_empty_complete_account_inventory_purges_sources_only(self):
         self.sync()
         self.hub.map_account('source-bank','bank',1)
