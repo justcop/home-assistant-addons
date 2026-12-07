@@ -101,6 +101,7 @@ def main():
             price = visible_one(price)
             price.fill("0")
             price.press("Tab")
+            print("Checkout price after entry:", price.input_value(), flush=True)
             check()
             # Never select a payment method or click a purchase button.
             stage("select free computer download")
@@ -110,13 +111,17 @@ def main():
             pattern = re.compile(r"^(?:download(?: now| to your computer)?|free download|download for free|get (?:the )?album for free)(?:[.!])?$", re.I)
             for _ in range(20):
                 check()
-                candidates = page.get_by_role("button", name=pattern).or_(page.get_by_role("link", name=pattern))
-                matches = [c for c in candidates.all() if c.is_visible() and c.is_enabled()]
+                candidates = page.get_by_role("button", name=pattern).or_(page.get_by_role("link", name=pattern)).or_(page.locator("input[type=submit][value], input[type=button][value]").filter(visible=True))
+                matches = [c for c in candidates.all() if c.is_visible() and c.is_enabled() and pattern.fullmatch((c.get_attribute("value") or c.inner_text() or c.get_attribute("aria-label") or "").strip())]
                 if len(matches) == 1:
                     free = matches[0]
                     break
                 page.wait_for_timeout(500)
             if free is None:
+                for dialog in page.get_by_role("dialog").all():
+                    if dialog.is_visible():
+                        print("Checkout dialog text:", dialog.inner_text()[:1800], flush=True)
+                        print("Checkout form controls:", [{"tag": c.evaluate("(el) => el.tagName"), "type": c.get_attribute("type"), "name": c.get_attribute("name"), "placeholder": c.get_attribute("placeholder"), "label": c.get_attribute("aria-label"), "value": c.get_attribute("value") if c.get_attribute("type") in ("button", "submit") else None, "enabled": c.is_enabled()} for c in dialog.locator("input, button, select, textarea").all() if c.is_visible()][:40], flush=True)
                 for scope in [page.get_by_role("dialog"), page]:
                     for role in ("button", "link"):
                         controls = [(c.inner_text() or c.get_attribute("aria-label") or "").strip()[:100]
@@ -127,7 +132,7 @@ def main():
                 raise RuntimeError("No unique explicit free-download control found")
             if price.input_value().strip() not in ("0", "0.00", "0.0"):
                 raise RuntimeError("Checkout price no longer zero; stopping")
-            print("Selected free checkout control:", free.inner_text()[:120], flush=True)
+            print("Selected free checkout control:", (free.get_attribute("value") or free.inner_text())[:120], flush=True)
             free.click()
             # The ordinary checkout can open another tab or update the current page.
             target = None
