@@ -502,7 +502,21 @@ def main():
             save()
             print(f"[{i}/{len(urls)}] {label}: {stage} ({entry['elapsed_seconds']}s)", flush=True)
         try:
-            result = download_album(url, progress)
+            # Recover an existing archive for the known collaboration before
+            # initiating another network transfer. Full importer validation remains.
+            saved = []
+            if label == "sketches-of-brunswick-east":
+                saved = [a for a in INBOX.glob("*.zip")
+                         if "sketchesofbrunswickeast" in normalized(a.stem)]
+            if len(saved) > 1:
+                raise RuntimeError("Multiple saved Sketches archives; refusing ambiguous import")
+            if saved:
+                progress("recover previously downloaded archive")
+                wait_for_memory(progress, minimum=512)
+                status, folder = import_one(saved[0])
+                result = {"status": status, "folder": folder, "bytes": saved[0].stat().st_size}
+            else:
+                result = download_album(url, progress)
             entry.update(result, updated_at=now(), elapsed_seconds=round(time.monotonic()-start))
             marker = Path(result["folder"]) / ".bandcamp-import.json"
             if marker.is_file():
