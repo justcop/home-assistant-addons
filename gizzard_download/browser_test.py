@@ -28,7 +28,7 @@ def dismiss_overlays(page):
         r"^(accept necessary only|reject all(?: cookies)?|reject|decline(?: all)?|only (?:use )?(?:essential|necessary)(?: cookies)?|necessary cookies only|do not accept|no thanks|no,? thank you)$",
         r"^(dismiss|close|not now|maybe later|continue without accepting)$",
     ):
-        for scope in (footer, page.get_by_role("dialog"), page):
+        for scope in (footer,):
             controls = scope.get_by_role("button", name=re.compile(pattern, re.I)).or_(
                 scope.get_by_role("link", name=re.compile(pattern, re.I)))
             candidates = [c for c in controls.all() if c.is_visible() and c.is_enabled()]
@@ -93,9 +93,11 @@ def main():
             try:
                 buy.click(timeout=5000)
             except PWTimeout:
-                dismiss_overlays(page)
                 check()
-                buy.click(timeout=10000)
+                if not any(d.is_visible() for d in page.get_by_role("dialog").all()):
+                    dismiss_overlays(page)
+                    check()
+                    buy.click(timeout=10000)
             stage("set name-your-price to zero")
             price = page.locator("input[name='price'], input[name='amount'], input#userPrice, input#price, input[id*='price' i], input[class*='price' i]")
             price = visible_one(price)
@@ -122,8 +124,15 @@ def main():
                 # visible text rather than an accessible button or link.
                 phrase = re.compile(r"^(?:Alternatively,\\s*)?continue with zero and download to your computer\\.?$", re.I)
                 dialog = page.get_by_role("dialog")
-                candidates = dialog.get_by_text(phrase)
+                # Live DOM confirms this is an A element without accessible link role.
+                # Click only the visible anchor in the explicit zero-price sentence.
+                candidates = dialog.locator("a").filter(has_text=re.compile(r"^download to your computer$", re.I))
                 matches = [c for c in candidates.all() if c.is_visible() and c.is_enabled()]
+                if len(matches) == 1:
+                    print("Located exact zero-price download anchor.", flush=True)
+                else:
+                    candidates = dialog.get_by_text(phrase)
+                    matches = [c for c in candidates.all() if c.is_visible() and c.is_enabled()]
                 if len(matches) != 1:
                     # The sentence may contain an independently clickable child.
                     # Restrict the fallback to the explicit zero-price wording.
