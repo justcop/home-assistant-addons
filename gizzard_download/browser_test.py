@@ -34,7 +34,7 @@ def dismiss_overlays(page):
             candidates = [c for c in controls.all() if c.is_visible() and c.is_enabled()]
             if len(candidates) == 1:
                 print("Dismissing overlay via visible control:", candidates[0].inner_text()[:120], flush=True)
-                candidates[0].click(timeout=5000)
+                candidates[0].click(timeout=15000)
                 page.wait_for_timeout(350)
                 break
     # Footer-specific diagnostics if still blocked; no cookies, tokens or raw HTML in logs.
@@ -121,8 +121,19 @@ def main():
                 # The live checkout renders the explicit zero-price action as
                 # visible text rather than an accessible button or link.
                 phrase = re.compile(r"^(?:Alternatively,\\s*)?continue with zero and download to your computer\\.?$", re.I)
-                candidates = page.get_by_role("dialog").get_by_text(phrase)
+                dialog = page.get_by_role("dialog")
+                candidates = dialog.get_by_text(phrase)
                 matches = [c for c in candidates.all() if c.is_visible() and c.is_enabled()]
+                if len(matches) != 1:
+                    # The sentence may contain an independently clickable child.
+                    # Restrict the fallback to the explicit zero-price wording.
+                    candidates = dialog.get_by_text(re.compile(r"^continue with zero$", re.I))
+                    matches = [c for c in candidates.all() if c.is_visible() and c.is_enabled()]
+                if len(matches) != 1:
+                    # Record only DOM structure and public wording, not raw HTML or tokens.
+                    for d in dialog.all():
+                        if d.is_visible():
+                            print("Zero-price text structure:", d.evaluate("""el => Array.from(el.querySelectorAll('*')).filter(n => n.getClientRects().length && /continue with zero|download to your computer/i.test(n.innerText || '') && (n.innerText || '').length < 180).map(n => ({tag:n.tagName,role:n.getAttribute('role'),text:n.innerText, cursor:getComputedStyle(n).cursor})).slice(-20)"""), flush=True)
                 if len(matches) == 1:
                     free = matches[0]
                     print("Located explicit zero-price checkout text.", flush=True)
