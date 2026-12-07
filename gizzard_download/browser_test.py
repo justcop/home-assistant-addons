@@ -25,7 +25,7 @@ def dismiss_overlays(page):
     # Use the site's visible controls, never remove overlays or force a click.
     footer = page.locator("page-footer")
     for pattern in (
-        r"^(reject all(?: cookies)?|reject|decline(?: all)?|only (?:use )?(?:essential|necessary)(?: cookies)?|necessary cookies only|do not accept|no thanks|no,? thank you)$",
+        r"^(accept necessary only|reject all(?: cookies)?|reject|decline(?: all)?|only (?:use )?(?:essential|necessary)(?: cookies)?|necessary cookies only|do not accept|no thanks|no,? thank you)$",
         r"^(dismiss|close|not now|maybe later|continue without accepting)$",
     ):
         for scope in (footer, page.get_by_role("dialog"), page):
