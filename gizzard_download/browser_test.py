@@ -180,52 +180,83 @@ def main():
                 raise RuntimeError("Unexpected download page host")
             dismiss_overlays(target)
             check()
-            stage("choose FLAC")
-            # The download page may use a custom menu rather than a native select.
-            # Work only through visible UI elements and do not alter download URLs.
-            format_selected = False
-            for _ in range(12):
-                check()
-                selects = [x for x in target.locator("select").all() if x.is_visible() and any(
-                    re.match(r"^FLAC\b", option.inner_text().strip(), re.I) for option in x.locator("option").all())]
-                if len(selects) == 1:
-                    option = next(x for x in selects[0].locator("option").all() if re.match(r"^FLAC\b", x.inner_text().strip(), re.I))
-                    selects[0].select_option(value=option.get_attribute("value"))
-                    format_selected = True
-                    break
-                flac_options = [x for x in target.get_by_text(re.compile(r"^FLAC(?:\s*\([^)]*\))?$", re.I)).all()
-                                if x.is_visible() and x.is_enabled()]
-                if len(flac_options) == 1:
-                    flac_options[0].click()
-                    format_selected = True
-                    break
-                menu = target.get_by_role("button", name=re.compile(r"^(?:MP3(?:\s+V0|\s+320)?|format|audio format)(?:\s*[:▼▾])?$", re.I)).or_(
-                    target.get_by_text(re.compile(r"^MP3(?:\s+V0|\s+320)?(?:\s*[:▼▾])?$", re.I)))
-                menus = [x for x in menu.all() if x.is_visible() and x.is_enabled()]
-                if len(menus) == 1:
-                    menus[0].click(timeout=10000)
-                    target.wait_for_timeout(350)
-                    opts = [x for x in target.get_by_text(re.compile(r"^FLAC(?:\s*\([^)]*\))?$", re.I)).all() if x.is_visible() and x.is_enabled()]
-                    if len(opts) == 1:
-                        opts[0].click(timeout=10000)
+            # A second zero-price confirmation is displayed on the original
+            # album page before the separate download/format page.
+            received = []
+            def watch_downloads(p):
+                p.on("download", lambda d: received.append(d))
+            for p in context.pages:
+                watch_downloads(p)
+            context.on("page", watch_downloads)
+            if urlparse(target.url).path.startswith("/album/"):
+                stage("confirm free computer download")
+                confirm = target.locator("button").filter(has_text=re.compile(r"^Download Now$", re.I))
+                confirm = visible_one(confirm)
+                confirm.click(timeout=15000)
+                for _ in range(30):
+                    check()
+                    if received:
+                        break
+                    pages = [p for p in context.pages if not p.is_closed() and urlparse(p.url).hostname
+                             and (urlparse(p.url).hostname == "bandcamp.com" or urlparse(p.url).hostname.endswith(".bandcamp.com"))
+                             and not urlparse(p.url).path.startswith("/album/") and p.url != "about:blank"]
+                    if pages:
+                        target = pages[-1]
+                        break
+                    target.wait_for_timeout(500)
+                if not received and urlparse(target.url).path.startswith("/album/"):
+                    print("Confirmation dialog text:", [d.inner_text()[:1000] for d in target.get_by_role("dialog").all() if d.is_visible()], flush=True)
+                    raise RuntimeError("Free confirmation did not open a separate download page or start a download")
+            if received:
+                stage("official browser download already started")
+                download = received[0]
+            else:
+                stage("choose FLAC")
+                # The download page may use a custom menu rather than a native select.
+                # Work only through visible UI elements and do not alter download URLs.
+                format_selected = False
+                for _ in range(12):
+                    check()
+                    selects = [x for x in target.locator("select").all() if x.is_visible() and any(
+                        re.match(r"^FLAC\b", option.inner_text().strip(), re.I) for option in x.locator("option").all())]
+                    if len(selects) == 1:
+                        option = next(x for x in selects[0].locator("option").all() if re.match(r"^FLAC\b", x.inner_text().strip(), re.I))
+                        selects[0].select_option(value=option.get_attribute("value"))
                         format_selected = True
                         break
-                    break
-                target.wait_for_timeout(500)
-            if not format_selected:
-                print("Download page visible text:", target.locator("body").inner_text()[:2000], flush=True)
-                print("Format control structure:", target.locator("body").evaluate("""el => Array.from(el.querySelectorAll('select, option, button, a, [role], div, span')).filter(n => n.getClientRects().length && /MP3|FLAC|format|download now/i.test(n.innerText || '') && (n.innerText || '').length < 160).map(n => ({tag:n.tagName,role:n.getAttribute('role'),text:n.innerText,cursor:getComputedStyle(n).cursor})).slice(-50)"""), flush=True)
-                raise RuntimeError("Could not select FLAC through the normal visible format picker")
-            print("Selected FLAC through visible controls.", flush=True)
-            check()
-            stage("click official download button")
-            download_controls = target.get_by_role("button", name=re.compile(r"^download now$", re.I)).or_(
-                target.get_by_role("link", name=re.compile(r"^download now$", re.I))).or_(
-                target.locator("a, button").filter(has_text=re.compile(r"^download now$", re.I)))
-            control = visible_one(download_controls)
-            with target.expect_download(timeout=45000) as event:
-                control.click()
-            download = event.value
+                    flac_options = [x for x in target.get_by_text(re.compile(r"^FLAC(?:\s*\([^)]*\))?$", re.I)).all()
+                                    if x.is_visible() and x.is_enabled()]
+                    if len(flac_options) == 1:
+                        flac_options[0].click()
+                        format_selected = True
+                        break
+                    menu = target.get_by_role("button", name=re.compile(r"^(?:MP3(?:\s+V0|\s+320)?|format|audio format)(?:\s*[:▼▾])?$", re.I)).or_(
+                        target.get_by_text(re.compile(r"^MP3(?:\s+V0|\s+320)?(?:\s*[:▼▾])?$", re.I)))
+                    menus = [x for x in menu.all() if x.is_visible() and x.is_enabled()]
+                    if len(menus) == 1:
+                        menus[0].click(timeout=10000)
+                        target.wait_for_timeout(350)
+                        opts = [x for x in target.get_by_text(re.compile(r"^FLAC(?:\s*\([^)]*\))?$", re.I)).all() if x.is_visible() and x.is_enabled()]
+                        if len(opts) == 1:
+                            opts[0].click(timeout=10000)
+                            format_selected = True
+                            break
+                        break
+                    target.wait_for_timeout(500)
+                if not format_selected:
+                    print("Download page visible text:", target.locator("body").inner_text()[:2000], flush=True)
+                    print("Format control structure:", target.locator("body").evaluate("""el => Array.from(el.querySelectorAll('select, option, button, a, [role], div, span')).filter(n => n.getClientRects().length && /MP3|FLAC|format|download now/i.test(n.innerText || '') && (n.innerText || '').length < 160).map(n => ({tag:n.tagName,role:n.getAttribute('role'),text:n.innerText,cursor:getComputedStyle(n).cursor})).slice(-50)"""), flush=True)
+                    raise RuntimeError("Could not select FLAC through the normal visible format picker")
+                print("Selected FLAC through visible controls.", flush=True)
+                check()
+                stage("click official download button")
+                download_controls = target.get_by_role("button", name=re.compile(r"^download now$", re.I)).or_(
+                    target.get_by_role("link", name=re.compile(r"^download now$", re.I))).or_(
+                    target.locator("a, button").filter(has_text=re.compile(r"^download now$", re.I)))
+                control = visible_one(download_controls)
+                with target.expect_download(timeout=45000) as event:
+                    control.click()
+                download = event.value
             failure = download.failure()
             check()
             if failure:
@@ -242,6 +273,10 @@ def main():
                 raise RuntimeError("Downloaded file is not a ZIP")
             staged.rename(archive)
             stage("validate and import official album ZIP")
+            with zipfile.ZipFile(archive) as z:
+                if not any(n.lower().endswith(".flac") for n in z.namelist()):
+                    print(f"Official archive saved to {archive}; no FLAC found, retained without importing.", flush=True)
+                    return 1
             status, folder = import_one(archive)
             print(f"Browser download succeeded: {status} -> {folder}", flush=True)
             return 0
