@@ -119,6 +119,13 @@ def account_record(row):
             'raw': row}
 
 
+def is_tax_placeholder(account):
+    """Exclude unnamed, balance-less tax placeholders, not genuine accounts."""
+    return (account['type'] == 'tax' and not account['name'].strip()
+            and not account['bank'].strip() and account['balance'] is None
+            and account['balance_date'] is None)
+
+
 def transaction_record(row):
     if not isinstance(row, dict):
         raise LifeStageError('Invalid LifeStage transaction.')
@@ -352,7 +359,7 @@ class Moneyhub:
             # The validated accounts endpoint is a full inventory, unlike the
             # date-limited transactions endpoint. Deleted tombstones are not
             # live accounts; closed accounts still returned by LifeStage are.
-            accounts=[a for a in accounts if not a['raw'].get('deleted')]
+            accounts=[a for a in accounts if not a['raw'].get('deleted') and not is_tax_placeholder(a)]
             live_ids={a['uid'] for a in accounts}
             transactions={}
             cursor=first
