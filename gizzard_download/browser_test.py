@@ -3,6 +3,7 @@ import re
 import json
 import os
 import time
+import threading
 from datetime import datetime, timezone
 import shutil
 import sys
@@ -15,6 +16,68 @@ from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 from download import BASE, DEST, INBOX, MIN_FREE, import_one, normalized
 
 URL = "https://kinggizzard.bandcamp.com/album/12-bar-bruise"
+
+
+# MemAvailable is the kernel's estimate of reclaimable host RAM, not merely
+# MemFree. Fail closed if host memory information cannot be read.
+MIB = 1024 * 1024
+START_MIN_MIB = 1024
+STOP_MIN_MIB = 384
+MEMORY_WAIT_SECONDS = 600
+
+class MemoryPressure(RuntimeError):
+    pass
+
+def memory_available_mib():
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) // 1024
+    raise MemoryPressure("Cannot determine host available RAM")
+
+def wait_for_memory(progress, minimum=START_MIN_MIB):
+    deadline = time.monotonic() + MEMORY_WAIT_SECONDS
+    while True:
+        available = memory_available_mib()
+        progress(f"RAM available: {available} MiB; need {minimum} MiB")
+        if available >= minimum:
+            return
+        if time.monotonic() >= deadline:
+            raise MemoryPressure("Host memory remained below safe threshold; stopped without retry")
+        time.sleep(15)
+
+def check_memory():
+    available = memory_available_mib()
+    if available < STOP_MIN_MIB:
+        raise MemoryPressure(f"Host memory critical: {available} MiB; releasing Chromium")
+
+def transfer_monitor(work, stop, abort):
+    # Separate thread samples disk only. Playwright operations stay in the
+    # original thread. If critically low RAM or a stalled transfer persists,
+    # signal the main process, which cancels the browser download.
+    last_bytes = 0
+    last_growth = time.monotonic()
+    last_sample = last_growth
+    while not stop.wait(5):
+        try:
+            current = sum(f.stat().st_size for f in Path(work).iterdir()
+                          if f.is_file() and f.name != "completed.zip")
+            now = time.monotonic()
+            speed = max(0, current - last_bytes) / MIB / max(0.1, now-last_sample)
+            available = memory_available_mib()
+            print(f"TRANSFER: {current/MIB:.1f} MiB on disk | {speed:.1f} MiB/s | RAM available {available} MiB", flush=True)
+            if current > last_bytes:
+                last_growth = now
+            if available < STOP_MIN_MIB:
+                abort.append(f"Host memory critical: {available} MiB")
+                return
+            if now - last_growth >= 180:
+                abort.append("No download file growth for 180 seconds")
+                return
+            if now - last_growth >= 60:
+                print("WARNING: no download file growth for at least 60 seconds", flush=True)
+            last_bytes, last_sample = current, now
+        except OSError:
+            continue
 
 def visible_one(locator):
     items = [x for x in locator.all() if x.is_visible()]
@@ -59,6 +122,7 @@ def download_album(url, progress):
     def stage(name):
         progress(name)
         print("Browser stage:", name, flush=True)
+    wait_for_memory(progress)
     with tempfile.TemporaryDirectory(prefix=".browser-", dir=INBOX) as work, sync_playwright() as p:
         browser = p.chromium.launch(headless=True, downloads_path=work)
         context = browser.new_context(accept_downloads=True, viewport={"width": 1440, "height": 1000})
@@ -73,6 +137,7 @@ def download_album(url, progress):
                     print(f"Access restriction: HTTP {response.status} at {host}", flush=True)
         context.on("response", observe)
         def check():
+            check_memory()
             if blocked:
                 raise RuntimeError("Bandcamp access restriction; stopping without retries")
         def download_page():
@@ -82,6 +147,7 @@ def download_album(url, progress):
                 if candidate.get_by_text(re.compile(r"download now", re.I)).count():
                     return candidate
             return None
+        closed = False
         try:
             stage("album page")
             response = page.goto(url, wait_until="domcontentloaded")
@@ -286,22 +352,50 @@ def download_album(url, progress):
                     print("Final download page text:", target.locator("body").inner_text()[:2000], flush=True)
                     print("Final download control structure:", target.locator("body").evaluate("""el => Array.from(el.querySelectorAll('a, button, input, [role], span, div')).filter(n => n.getClientRects().length && /download|FLAC/i.test(n.innerText || n.value || '') && (n.innerText || n.value || '').length < 180).map(n => ({tag:n.tagName,role:n.getAttribute('role'),text:n.innerText || (['submit','button'].includes(n.type) ? n.value : ''),cursor:getComputedStyle(n).cursor})).slice(-40)"""), flush=True)
                     raise RuntimeError("No unique visible official download control found")
-            stage("transfer archive (browser may not expose byte progress)")
-            failure = download.failure()
-            check()
-            if failure:
-                raise RuntimeError("Browser reported download failure: " + failure)
-            name = Path(download.suggested_filename).name
-            if not name.lower().endswith(".zip"):
-                raise RuntimeError("Expected album ZIP; received unexpected file type")
-            archive = INBOX / name
-            if archive.exists():
-                raise FileExistsError("Archive already exists; refusing overwrite")
-            staged = Path(work) / "completed.zip"
-            download.save_as(staged)
-            if not zipfile.is_zipfile(staged):
-                raise RuntimeError("Downloaded file is not a ZIP")
-            staged.rename(archive)
+            stage("transfer archive")
+            # Chromium writes the archive to downloads_path as it transfers.
+            # CDP download events allow the sync Playwright thread to stay
+            # responsive and cancel safely instead of blocking in failure().
+            stop_monitor = threading.Event()
+            abort = []
+            monitor = threading.Thread(target=transfer_monitor, args=(work, stop_monitor, abort), daemon=True)
+            monitor.start()
+            try:
+                # A worker cannot call sync Playwright. Pump browser events
+                # and observe the completed on-disk ZIP without copying it.
+                deadline = time.monotonic() + 1800
+                completed = None
+                while time.monotonic() < deadline:
+                    check()
+                    if abort:
+                        raise RuntimeError(abort[0])
+                    for candidate in Path(work).iterdir():
+                        if candidate.is_file() and not candidate.name.endswith((".crdownload", ".tmp")) and zipfile.is_zipfile(candidate):
+                            completed = candidate
+                            break
+                    if completed is not None:
+                        break
+                    target.wait_for_timeout(1000)
+                if completed is None:
+                    raise RuntimeError("Archive transfer deadline exceeded")
+                name = Path(download.suggested_filename).name
+                if not name.lower().endswith(".zip"):
+                    raise RuntimeError("Expected album ZIP; received unexpected file type")
+                archive = INBOX / name
+                if archive.exists():
+                    raise FileExistsError("Archive already exists; refusing overwrite")
+                # Retain a verified candidate before the browser removes its
+                # temporary download directory. Rename avoids another copy.
+                completed.rename(archive)
+                print(f"TRANSFER COMPLETE: {archive.stat().st_size/MIB:.1f} MiB", flush=True)
+            finally:
+                stop_monitor.set()
+                monitor.join(timeout=6)
+            stage("release Chromium memory")
+            context.close()
+            browser.close()
+            closed = True
+            wait_for_memory(progress, minimum=512)
             stage("validate and import official album ZIP")
             with zipfile.ZipFile(archive) as z:
                 if not any(n.lower().endswith(".flac") for n in z.namelist()):
@@ -314,8 +408,9 @@ def download_album(url, progress):
             print(f"Browser test stopped: {type(exc).__name__}: {str(exc).splitlines()[0]}", flush=True)
             raise
         finally:
-            context.close()
-            browser.close()
+            if not closed:
+                context.close()
+                browser.close()
 
 
 def now():
@@ -346,6 +441,7 @@ def main():
         return 0
     catalogue = "https://kinggizzard.bandcamp.com/music"
     # Use only ordinary visible album links on the artist catalogue.
+    wait_for_memory(lambda stage: print("CATALOGUE:", stage, flush=True))
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         try:
@@ -417,7 +513,7 @@ def main():
             print(f"[{i}/{len(urls)}] DONE {label} | {result['bytes']:,} bytes | complete {report['completed']}/{len(urls)}", flush=True)
         except Exception as exc:
             entry.update(status="failed", error=type(exc).__name__ + ": " + str(exc).splitlines()[0], updated_at=now())
-            report["state"] = "stopped_on_error"
+            report["state"] = "paused_low_memory" if isinstance(exc, MemoryPressure) else "stopped_on_error"
             save()
             print(f"[{i}/{len(urls)}] STOP {label}: {entry['error']} | complete {report['completed']}/{len(urls)}; no automatic retry", flush=True)
             return 1
