@@ -1,0 +1,16 @@
+name: Gizzard Download (Temporary)
+version: "0.1.0"
+slug: gizzard_download
+description: One-shot archive of official free King Gizzard album downloads.
+url: https://github.com/justcop/home-assistant-addons/tree/main/gizzard_download
+arch:
+  - amd64
+startup: once
+boot: manual
+init: false
+stage: experimental
+map:
+  - type: media
+    read_only: false
+options: {}
+schema: {}
