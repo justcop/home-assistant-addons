@@ -1,0 +1,136 @@
+"""One ordinary browser checkout for an artist-authorized free album."""
+import re
+import shutil
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+from download import BASE, DEST, INBOX, MIN_FREE, import_one
+
+URL = "https://kinggizzard.bandcamp.com/album/12-bar-bruise"
+
+def visible_one(locator):
+    items = [x for x in locator.all() if x.is_visible()]
+    if len(items) != 1:
+        raise RuntimeError(f"Expected one visible control, found {len(items)}")
+    return items[0]
+
+def button_or_link(page, pattern):
+    return visible_one(page.get_by_role("button", name=pattern).or_(page.get_by_role("link", name=pattern)))
+
+def stage(name):
+    print("Browser stage:", name, flush=True)
+
+def main():
+    if not BASE.is_dir() or BASE.is_symlink() or shutil.disk_usage(BASE).free < MIN_FREE:
+        raise RuntimeError("External media storage unavailable or too full")
+    DEST.mkdir(parents=True, exist_ok=True)
+    INBOX.mkdir(parents=True, exist_ok=True)
+    if any(DEST.glob("12 Bar Bruise*/.bandcamp-import.json")):
+        print("Test album already imported; no network request.", flush=True)
+        return 0
+    with tempfile.TemporaryDirectory(prefix=".browser-", dir=INBOX) as work, sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, downloads_path=work)
+        context = browser.new_context(accept_downloads=True)
+        context.set_default_timeout(20000)
+        page = context.new_page()
+        blocked = []
+        def observe(response):
+            host = urlparse(response.url).hostname or ""
+            if response.status in (401, 403, 429) and (host == "bandcamp.com" or host.endswith(".bandcamp.com")):
+                if response.request.resource_type == "document" or "download" in urlparse(response.url).path:
+                    blocked.append((response.status, host))
+                    print(f"Access restriction: HTTP {response.status} at {host}", flush=True)
+        context.on("response", observe)
+        def check():
+            if blocked:
+                raise RuntimeError("Bandcamp access restriction; stopping without retries")
+        def download_page():
+            for candidate in reversed(context.pages):
+                if candidate.is_closed():
+                    continue
+                if candidate.get_by_text(re.compile(r"download now", re.I)).count():
+                    return candidate
+            return None
+        try:
+            stage("album page")
+            response = page.goto(URL, wait_until="domcontentloaded")
+            check()
+            if not response or response.status != 200:
+                raise RuntimeError("Album page did not load successfully")
+            stage("open normal digital album checkout")
+            button_or_link(page, re.compile(r"^buy digital album$", re.I)).click()
+            stage("set name-your-price to zero")
+            price = page.locator("input[name='price'], input[name='amount'], input#userPrice, input#price, input[id*='price' i], input[class*='price' i]")
+            price = visible_one(price)
+            price.fill("0")
+            price.press("Tab")
+            check()
+            # Never select a payment method or click a purchase button.
+            stage("select free computer download")
+            free = button_or_link(page, re.compile(r"^download to your computer$", re.I))
+            if not free.is_enabled():
+                raise RuntimeError("Zero-price download not enabled")
+            free.click()
+            # The ordinary checkout can open another tab or update the current page.
+            target = None
+            for _ in range(20):
+                check()
+                target = download_page()
+                if target:
+                    break
+                page.wait_for_timeout(500)
+            if target is None:
+                if any(x.is_visible() for x in page.locator("input[type=email]").all()):
+                    raise RuntimeError("Email confirmation required; no address submitted")
+                raise RuntimeError("No ordinary download page appeared")
+            host = urlparse(target.url).hostname or ""
+            if not (host == "bandcamp.com" or host.endswith(".bandcamp.com")):
+                raise RuntimeError("Unexpected download page host")
+            stage("choose FLAC")
+            selects = [x for x in target.locator("select").all() if x.is_visible() and any(
+                "FLAC" in option.inner_text().upper() for option in x.locator("option").all())]
+            if len(selects) == 1:
+                option = next(x for x in selects[0].locator("option").all() if "FLAC" in x.inner_text().upper())
+                selects[0].select_option(value=option.get_attribute("value"))
+            else:
+                # Fail closed if the normal format picker cannot be identified.
+                format_control = target.get_by_role("button", name=re.compile(r"MP3|FLAC|format", re.I))
+                visible_one(format_control).click()
+                visible_one(target.get_by_text(re.compile(r"^FLAC$", re.I))).click()
+            check()
+            stage("click official download button")
+            with target.expect_download(timeout=45000) as event:
+                button_or_link(target, re.compile(r"^download now$", re.I)).click()
+            download = event.value
+            failure = download.failure()
+            check()
+            if failure:
+                raise RuntimeError("Browser reported download failure: " + failure)
+            name = Path(download.suggested_filename).name
+            if not name.lower().endswith(".zip"):
+                raise RuntimeError("Expected album ZIP; received unexpected file type")
+            archive = INBOX / name
+            if archive.exists():
+                raise FileExistsError("Archive already exists; refusing overwrite")
+            staged = Path(work) / "completed.zip"
+            download.save_as(staged)
+            if not zipfile.is_zipfile(staged):
+                raise RuntimeError("Downloaded file is not a ZIP")
+            staged.rename(archive)
+            stage("validate and import official album ZIP")
+            status, folder = import_one(archive)
+            print(f"Browser download succeeded: {status} -> {folder}", flush=True)
+            return 0
+        except Exception as exc:
+            print(f"Browser test stopped: {type(exc).__name__}: {exc}", flush=True)
+            return 1
+        finally:
+            context.close()
+            browser.close()
+
+if __name__ == "__main__":
+    sys.exit(main())
