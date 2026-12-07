@@ -118,6 +118,15 @@ def main():
                     break
                 page.wait_for_timeout(500)
             if free is None:
+                # The live checkout renders the explicit zero-price action as
+                # visible text rather than an accessible button or link.
+                phrase = re.compile(r"^(?:Alternatively,\\s*)?continue with zero and download to your computer\\.?$", re.I)
+                candidates = page.get_by_role("dialog").get_by_text(phrase)
+                matches = [c for c in candidates.all() if c.is_visible() and c.is_enabled()]
+                if len(matches) == 1:
+                    free = matches[0]
+                    print("Located explicit zero-price checkout text.", flush=True)
+            if free is None:
                 for dialog in page.get_by_role("dialog").all():
                     if dialog.is_visible():
                         print("Checkout dialog text:", dialog.inner_text()[:1800], flush=True)
