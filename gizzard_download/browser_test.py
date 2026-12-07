@@ -1,5 +1,9 @@
 """One ordinary browser checkout for an artist-authorized free album."""
 import re
+import json
+import os
+import time
+from datetime import datetime, timezone
 import shutil
 import sys
 import tempfile
@@ -8,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
-from download import BASE, DEST, INBOX, MIN_FREE, import_one
+from download import BASE, DEST, INBOX, MIN_FREE, import_one, normalized
 
 URL = "https://kinggizzard.bandcamp.com/album/12-bar-bruise"
 
@@ -47,14 +51,14 @@ def dismiss_overlays(page):
 def stage(name):
     print("Browser stage:", name, flush=True)
 
-def main():
+def download_album(url, progress):
     if not BASE.is_dir() or BASE.is_symlink() or shutil.disk_usage(BASE).free < MIN_FREE:
         raise RuntimeError("External media storage unavailable or too full")
     DEST.mkdir(parents=True, exist_ok=True)
     INBOX.mkdir(parents=True, exist_ok=True)
-    if any(DEST.glob("12 Bar Bruise*/.bandcamp-import.json")):
-        print("Test album already imported; no network request.", flush=True)
-        return 0
+    def stage(name):
+        progress(name)
+        print("Browser stage:", name, flush=True)
     with tempfile.TemporaryDirectory(prefix=".browser-", dir=INBOX) as work, sync_playwright() as p:
         browser = p.chromium.launch(headless=True, downloads_path=work)
         context = browser.new_context(accept_downloads=True, viewport={"width": 1440, "height": 1000})
@@ -80,7 +84,7 @@ def main():
             return None
         try:
             stage("album page")
-            response = page.goto(URL, wait_until="domcontentloaded")
+            response = page.goto(url, wait_until="domcontentloaded")
             check()
             if not response or response.status != 200:
                 raise RuntimeError("Album page did not load successfully")
@@ -282,6 +286,7 @@ def main():
                     print("Final download page text:", target.locator("body").inner_text()[:2000], flush=True)
                     print("Final download control structure:", target.locator("body").evaluate("""el => Array.from(el.querySelectorAll('a, button, input, [role], span, div')).filter(n => n.getClientRects().length && /download|FLAC/i.test(n.innerText || n.value || '') && (n.innerText || n.value || '').length < 180).map(n => ({tag:n.tagName,role:n.getAttribute('role'),text:n.innerText || (['submit','button'].includes(n.type) ? n.value : ''),cursor:getComputedStyle(n).cursor})).slice(-40)"""), flush=True)
                     raise RuntimeError("No unique visible official download control found")
+            stage("transfer archive (browser may not expose byte progress)")
             failure = download.failure()
             check()
             if failure:
@@ -301,16 +306,124 @@ def main():
             with zipfile.ZipFile(archive) as z:
                 if not any(n.lower().endswith(".flac") for n in z.namelist()):
                     print(f"Official archive saved to {archive}; no FLAC found, retained without importing.", flush=True)
-                    return 1
+                    raise RuntimeError("Downloaded archive does not contain FLAC")
             status, folder = import_one(archive)
-            print(f"Browser download succeeded: {status} -> {folder}", flush=True)
-            return 0
+            print(f"Browser download succeeded: {status} -> {folder}; {archive.stat().st_size:,} bytes", flush=True)
+            return {"status": status, "folder": folder, "bytes": archive.stat().st_size}
         except Exception as exc:
             print(f"Browser test stopped: {type(exc).__name__}: {str(exc).splitlines()[0]}", flush=True)
-            return 1
+            raise
         finally:
             context.close()
             browser.close()
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def atomic_json(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, path)
+
+
+def main():
+    if not BASE.is_dir() or BASE.is_symlink() or shutil.disk_usage(BASE).free < MIN_FREE:
+        raise RuntimeError("External media storage unavailable or too full")
+    DEST.mkdir(parents=True, exist_ok=True)
+    INBOX.mkdir(parents=True, exist_ok=True)
+    report_path = DEST / ".catalogue-progress.json"
+    permission = INBOX / "bandcamp-batch-authorized.txt"
+    if not permission.is_file() or permission.read_text().strip() != "I confirm Bandcamp permits this automated batch":
+        print("Batch not started: Bandcamp restricts automated scraping. Confirm platform permission before enabling batch mode.", flush=True)
+        print(f"Permission confirmation file: {permission}", flush=True)
+        return 0
+    catalogue = "https://kinggizzard.bandcamp.com/music"
+    # Use only ordinary visible album links on the artist catalogue.
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            response = page.goto(catalogue, wait_until="domcontentloaded", timeout=30000)
+            if not response or response.status != 200:
+                raise RuntimeError("Catalogue unavailable; no retry")
+            page.wait_for_timeout(1000)
+            urls = sorted(set(page.locator("a[href]").evaluate_all("""els => els.filter(e => e.getClientRects().length).map(e => e.href)""")))
+            urls = sorted({u.split("?")[0].split("#")[0].rstrip("/") for u in urls
+                           if urlparse(u).scheme == "https" and urlparse(u).hostname == "kinggizzard.bandcamp.com"
+                           and re.fullmatch(r"/album/[a-zA-Z0-9-]+/?", urlparse(u).path)})
+        finally:
+            browser.close()
+    if not urls:
+        raise RuntimeError("No official album links discovered")
+    old = json.loads(report_path.read_text()) if report_path.exists() else {}
+    entries = old.get("albums", {})
+    report = {"started_at": now(), "updated_at": now(), "total": len(urls), "state": "running",
+              "current": None, "albums": {u: entries.get(u, {"status": "pending"}) for u in urls}}
+    def save():
+        report["updated_at"] = now()
+        report["completed"] = sum(v.get("status") in ("imported", "already_present") for v in report["albums"].values())
+        report["remaining"] = report["total"] - report["completed"]
+        atomic_json(report_path, report)
+    def existing_album(url):
+        slug = normalized(urlparse(url).path.rsplit("/", 1)[-1])
+        entry = report["albums"][url]
+        for marker in DEST.glob("*/.bandcamp-import.json"):
+            try:
+                data = json.loads(marker.read_text())
+                tracks = list(marker.parent.rglob("*.flac"))
+                if not tracks or len(tracks) != data.get("tracks"):
+                    continue
+                if data.get("source_url") == url or (data.get("album") and normalized(data["album"]) == slug) or entry.get("folder") == str(marker.parent):
+                    return str(marker.parent)
+            except (OSError, ValueError):
+                continue
+        return None
+    save()
+    print(f"CATALOGUE: {len(urls)} official album links; report={report_path}", flush=True)
+    for i, url in enumerate(urls, 1):
+        entry = report["albums"][url]
+        label = urlparse(url).path.rsplit("/", 1)[-1]
+        found = existing_album(url)
+        if found:
+            entry.update(status="already_present", folder=found, updated_at=now())
+            save()
+            print(f"[{i}/{len(urls)}] SKIP {label} | complete {report['completed']}/{len(urls)}", flush=True)
+            continue
+        report["current"] = url
+        entry.update(status="running", started_at=now(), stage="starting")
+        start = time.monotonic()
+        save()
+        print(f"[{i}/{len(urls)}] START {label} | complete {report['completed']}/{len(urls)}", flush=True)
+        def progress(stage):
+            entry.update(stage=stage, updated_at=now(), elapsed_seconds=round(time.monotonic()-start))
+            save()
+            print(f"[{i}/{len(urls)}] {label}: {stage} ({entry['elapsed_seconds']}s)", flush=True)
+        try:
+            result = download_album(url, progress)
+            entry.update(result, updated_at=now(), elapsed_seconds=round(time.monotonic()-start))
+            marker = Path(result["folder"]) / ".bandcamp-import.json"
+            if marker.is_file():
+                data = json.loads(marker.read_text())
+                data["source_url"] = url
+                atomic_json(marker, data)
+            save()
+            print(f"[{i}/{len(urls)}] DONE {label} | {result['bytes']:,} bytes | complete {report['completed']}/{len(urls)}", flush=True)
+        except Exception as exc:
+            entry.update(status="failed", error=type(exc).__name__ + ": " + str(exc).splitlines()[0], updated_at=now())
+            report["state"] = "stopped_on_error"
+            save()
+            print(f"[{i}/{len(urls)}] STOP {label}: {entry['error']} | complete {report['completed']}/{len(urls)}; no automatic retry", flush=True)
+            return 1
+        if i < len(urls):
+            print("Sequential batch: 30-second interval before next album.", flush=True)
+            time.sleep(30)
+    report["current"] = None
+    report["state"] = "complete"
+    save()
+    print(f"FINISHED {report['completed']}/{len(urls)} albums; report={report_path}", flush=True)
+    return 0
 
 if __name__ == "__main__":
     sys.exit(main())
