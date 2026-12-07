@@ -254,10 +254,15 @@ def main():
                 # render an ordinary link labelled Download rather than Download Now.
                 control = None
                 label = re.compile(r"^download(?: now| album| flac)?(?:\\s*\\([^)]*\\))?$", re.I)
-                for _ in range(20):
+                # Allow server-side archive preparation to finish. Do not
+                # reload, reissue checkout, or retry an access-denied request.
+                for attempt in range(300):
                     check()
                     if received:
                         break
+                    if attempt % 30 == 0:
+                        preparing = any(c.is_visible() for c in target.get_by_text(re.compile(r"^Preparing(?:[.]+)?$", re.I)).all())
+                        print("Archive preparation:", "Preparing" if preparing else "checking visible download control", flush=True)
                     candidates = target.get_by_role("button", name=label).or_(
                         target.get_by_role("link", name=label)).or_(
                         target.locator("a, button").filter(has_text=label))
@@ -270,7 +275,7 @@ def main():
                     download = received[0]
                 elif control is not None:
                     print("Official download control:", control.inner_text()[:120], flush=True)
-                    with target.expect_download(timeout=45000) as event:
+                    with target.expect_download(timeout=120000) as event:
                         control.click()
                     download = event.value
                 else:
