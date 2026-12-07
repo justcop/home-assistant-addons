@@ -1,5 +1,5 @@
 name: Gizzard Download (Temporary)
-version: 0.1.16
+version: 0.1.17
 slug: gizzard_download
 description: One-shot archive of official free King Gizzard album downloads.
 url: https://github.com/justcop/home-assistant-addons/tree/main/gizzard_download
@@ -15,7 +15,7 @@ map:
 options:
   mode: offline_import
   bandcamp_permission_confirmed: false
-  bandcamp_permission_reference: ""
+  bandcamp_permission_reference: ''
 schema:
   mode: list(offline_import|authorized_batch)
   bandcamp_permission_confirmed: bool
