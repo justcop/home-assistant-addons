@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from server import Store, apply_action
-from lifestage import LifeStageClient, LifeStageError, Reauthenticate, derive_intermediate_secret, NoRedirects
+from lifestage import LifeStageClient, LifeStageError, Reauthenticate, derive_intermediate_secret, NoRedirects, login_error
 from moneyhub import Moneyhub, today, account_record
 from model import blank_state, problems, new_snapshot
 import category_catalogue
@@ -388,6 +388,15 @@ class LegacyUpgradeTests(unittest.TestCase):
 
 
 class ClientTests(unittest.TestCase):
+    def test_auth_error_feedback_is_redacted(self):
+        self.assertIn('locked',login_error({'message':'Account is locked','email':'private@example.test'}))
+        self.assertIn('limiting',login_error({'code':'TooManyRequestsError'}))
+        self.assertIn('expired',login_error({'data':{'code':'token_expired'}}))
+        self.assertIn('rejected',login_error({'error':{'code':'invalid_request'}}))
+        self.assertIsNone(login_error({'loginToken':'private-fixture-token'}))
+        self.assertNotIn('private@example.test',login_error({'message':'Account locked: private@example.test'}))
+
+
     def test_session_roundtrip_excludes_password_and_challenge(self):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/'session.json'
