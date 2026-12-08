@@ -10,7 +10,7 @@ import { pruneMetaAI } from './prune-meta-ai.mjs';
 import { restoreSelfLid } from './restore-self-lid.mjs';
 import { pruneProtocolNoise } from './protocol-retention.mjs';
 import { configureWhatsAppStorage } from './storage.mjs';
-import { runScheduledPhoneImport } from './phone-import.mjs';
+import { runScheduledPhoneImport, localPhoneImportStatus } from './phone-import.mjs';
 import { runScheduledArchiveMerge } from './archive-merge.mjs';
 import { startHistoryRecoveryMonitor } from './history-alerts.mjs';
 import { WhatsAppCloudBackup } from './cloud-backup.mjs';
@@ -169,6 +169,11 @@ async function main() {
   const writeProbe = path.join(storage.dataDir, '.permission-test-' + process.pid);
   fs.writeFileSync(writeProbe, 'ok', { flag: 'wx', mode: 0o600 });
   fs.unlinkSync(writeProbe);
+  // Continuously observe the external encrypted-file inbox without opening or
+  // decrypting anything. It becomes ready after 90 seconds of stable metadata,
+  // even if the admin UI is closed; a key and explicit approval are still required.
+  localPhoneImportStatus(storage.dataDir);
+  setInterval(()=>localPhoneImportStatus(storage.dataDir),5000).unref();
   // Execute an explicitly scheduled content-only trial merge before WhatsApp opens the DB.
   // Failures leave production untouched and are recorded for the private admin UI.
   const phoneConsolidation=runScheduledPhoneImport(storage.dataDir);

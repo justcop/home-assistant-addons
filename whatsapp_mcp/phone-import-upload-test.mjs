@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
-import { beginPhoneUpload,appendPhoneChunk,phoneImportStatus,cancelPhoneImport,startPhoneAnalysis,CHUNK,LIMIT } from './phone-import.mjs';
+import { beginPhoneUpload,appendPhoneChunk,phoneImportStatus,cancelPhoneImport,startPhoneAnalysis,startLocalPhoneAnalysis,localPhoneImportStatus,CHUNK,LIMIT } from './phone-import.mjs';
 
 test('bounded resumable upload survives interrupted requests and rejects inconsistent offsets',async()=>{
   fs.mkdirSync('/media/storage',{recursive:true});
@@ -82,4 +82,37 @@ test('adaptive 2 MiB chunks reject truncated or oversized bodies and resume exac
     const saved=fs.readFileSync(path.join(storage,'.phone-import','upload.crypt15'));
     assert.deepEqual(saved,Buffer.concat([first,second]));
   }finally{fs.rmSync(storage,{recursive:true,force:true});}
+});
+
+test('local inbox detects in-progress copy, waits for stability and never requires browser upload',()=>{
+  fs.mkdirSync('/media/storage',{recursive:true});
+  const root=fs.mkdtempSync('/media/storage/ci-phone-local-');
+  const storage=path.join(root,'private');
+  fs.mkdirSync(storage);
+  try{
+    const db=new DatabaseSync(path.join(storage,'whatsapp.db'));db.exec('CREATE TABLE fixture(id INTEGER)');db.close();
+    const folder=path.join(root,'whatsapp-phone-import-inbox');
+    assert.equal(localPhoneImportStatus(storage,1000).state,'missing');
+    const partial=path.join(folder,'msgstore.db.crypt15.part');
+    fs.writeFileSync(partial,Buffer.alloc(1024));
+    assert.equal(localPhoneImportStatus(storage,2000).state,'copying');
+    fs.appendFileSync(partial,Buffer.alloc(1024));
+    assert.equal(localPhoneImportStatus(storage,80000).state,'copying');
+    const final=partial.slice(0,-5);
+    fs.renameSync(partial,final);
+    assert.equal(localPhoneImportStatus(storage,90000).state,'settling');
+    assert.equal(localPhoneImportStatus(storage,150000).state,'settling');
+    assert.equal(localPhoneImportStatus(storage,180001).state,'ready');
+    assert.equal(localPhoneImportStatus(storage,180001).size,2048);
+    // No decryption or database merge occurs without an explicit key request.
+    assert.equal(fs.statSync(final).size,2048);
+    assert.throws(()=>startLocalPhoneAnalysis(storage,'bad-key',''),/Invalid encryption key/);
+    // A change in size invalidates the ready state.
+    fs.appendFileSync(final,Buffer.alloc(10));
+    assert.equal(localPhoneImportStatus(storage,181000).state,'settling');
+    assert.equal(localPhoneImportStatus(storage,272000).state,'ready');
+    fs.rmSync(final);
+    fs.symlinkSync(path.join(storage,'whatsapp.db'),final);
+    assert.equal(localPhoneImportStatus(storage,300000).state,'unavailable');
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

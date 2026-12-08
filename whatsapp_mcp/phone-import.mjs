@@ -169,6 +169,10 @@ if(!isMainThread&&workerData){
 }
 const busy=new Set();
 const jobs=new Map();
+const localObservations=new Map();
+const LOCAL_FILENAME='msgstore.db.crypt15';
+const LOCAL_SETTLE_MS=90_000; // Never interpret a newly appearing file as complete.
+
 export function phoneImportPending(storage){return fs.existsSync(paths(storage).requestFile);}
 export function phoneImportOwnsRollback(storage){
   const p=paths(storage),report=jsonRead(p.reportFile);
@@ -183,6 +187,57 @@ function getUpload(p){
   return {...m,received:stat.size};
 }
 function removeUpload(p){const u=uploadPaths(p);fs.rmSync(u.meta,{force:true});fs.rmSync(u.file,{force:true});}
+// This separate local inbox is on the same /media/storage drive as the archive
+// but outside its private database directory, and can be reached by file sharing.
+// Only the one fixed encrypted filename is eligible: never follow arbitrary paths.
+function localInbox(storage){
+  if(!externalStorage(storage))throw Error('Local import requires external Media storage');
+  return path.join(path.dirname(storage),'whatsapp-phone-import-inbox');
+}
+export function localPhoneImportStatus(storage,now=Date.now()){
+  let dir;
+  try{
+    dir=localInbox(storage);
+    fs.mkdirSync(dir,{recursive:true,mode:0o770});
+    const folder=fs.lstatSync(dir);
+    if(!folder.isDirectory()||folder.isSymbolicLink())throw Error('Unsafe import inbox');
+    const file=path.join(dir,LOCAL_FILENAME),partial=file+'.part';
+    const base={folder:dir,filename:LOCAL_FILENAME,settleSeconds:Math.ceil(LOCAL_SETTLE_MS/1000)};
+    if(fs.existsSync(partial)){
+      const stat=fs.lstatSync(partial);
+      if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1)throw Error('Unsafe partial import file');
+      localObservations.delete(storage);
+      return {...base,state:'copying',size:stat.size};
+    }
+    if(!fs.existsSync(file)){
+      localObservations.delete(storage);
+      return {...base,state:'missing',size:0};
+    }
+    const stat=fs.lstatSync(file);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1)throw Error('Unsafe local import file');
+    if(stat.size>LIMIT)throw Error('Encrypted database exceeds 16 GiB');
+    if(stat.size===0){
+      localObservations.delete(storage);
+      return {...base,state:'copying',size:0};
+    }
+    // Use observation-based stability, not mtime age: Samba and file-copy tools
+    // can preserve an old source timestamp while bytes are still arriving.
+    const signature=[stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');
+    let seen=localObservations.get(storage);
+    if(!seen||seen.signature!==signature||now<seen.firstSeen){
+      seen={signature,firstSeen:now};
+      localObservations.set(storage,seen);
+    }
+    const stableFor=Math.max(0,now-seen.firstSeen);
+    return {...base,state:stableFor>=LOCAL_SETTLE_MS?'ready':'settling',
+      size:stat.size,stableSeconds:Math.floor(stableFor/1000),
+      remainingSeconds:Math.max(0,Math.ceil((LOCAL_SETTLE_MS-stableFor)/1000))};
+  }catch{
+    localObservations.delete(storage);
+    return {folder:dir||null,filename:LOCAL_FILENAME,state:'unavailable',
+      error:'The external import inbox is unavailable or the file is invalid'};
+  }
+}
 function freeBytes(storage){const f=fs.statfsSync(storage);return f.bavail*f.bsize;}
 function diskBudget(storage,size,received=0){
   const live=fs.statSync(path.join(storage,'whatsapp.db')).size;
@@ -240,21 +295,29 @@ export async function appendPhoneChunk(storage,req,offset,fingerprint){
     return getUpload(p);
   }finally{busy.delete(storage);}
 }
-export function startPhoneAnalysis(storage,key,ownPhone,includeNewChats=false,includeGaps=false){
-  const p=paths(storage);assertIdle(storage,p);
-  const u=getUpload(p);
-  if(!u||u.received!==u.size||typeof key!=='string'||!(/^[0-9a-fA-F]{64}$/.test(key)))throw Error('Upload is incomplete or key is invalid');
-  const maxPlain=diskBudget(storage,u.size,u.received);
-  busy.add(storage);jobs.set(storage,{state:'decrypting'});
-  // The private app owns this job; HTTP requests return immediately, and
-  // the client polls status. The key is never stored on disk.
+function queueAnalysis(storage,key,ownPhone,includeNewChats,includeGaps,input,{local=false,maxPlain,expectedStat=null}){
+  const p=paths(storage);
+  busy.add(storage);jobs.set(storage,{state:local?'copying-local':'decrypting'});
+  // The key is used only for this explicit request and never written to disk.
+  // A local source is copied to a private scratch snapshot so a Samba writer
+  // cannot alter what the decryptor reads during the import.
   void (async()=>{
     let scratch;
     try{
       scratch=fs.mkdtempSync(path.join(p.dir,'scratch-'));fs.chmodSync(scratch,0o700);
+      let source=input;
+      if(local){
+        source=path.join(scratch,'encrypted-source.crypt15');
+        await fs.promises.copyFile(input,source,fs.constants.COPYFILE_EXCL);
+        const after=fs.lstatSync(input);
+        if(!after.isFile()||after.isSymbolicLink()||after.nlink!==1||
+           !sameLocalStat(expectedStat,after))
+          throw Error('Local encrypted file changed during snapshot');
+      }
+      jobs.set(storage,{state:'decrypting'});
       const native=path.join(scratch,'msgstore.db');
       await new Promise((resolve,reject)=>{
-        const child=spawn('/opt/wa-phone-import/bin/python',['/opt/whatsapp-addon/phone-decrypt.py',uploadPaths(p).file,native,String(maxPlain)],{stdio:['pipe','ignore','ignore'],timeout:MAX_RUNTIME,killSignal:'SIGKILL'});
+        const child=spawn('/opt/wa-phone-import/bin/python',['/opt/whatsapp-addon/phone-decrypt.py',source,native,String(maxPlain)],{stdio:['pipe','ignore','ignore'],timeout:MAX_RUNTIME,killSignal:'SIGKILL'});
         child.once('error',()=>reject(Error('Local decryption could not start')));
         child.once('exit',code=>code===0?resolve():reject(Error('Could not authenticate/decrypt backup; check key, format or disk limit')));
         child.stdin.on('error',()=>{});child.stdin.end(key+'\n');key=null;
@@ -264,16 +327,53 @@ export function startPhoneAnalysis(storage,key,ownPhone,includeNewChats=false,in
       const candidate=path.join(scratch,'exchange.sqlite');
       await convertInWorker(native,path.join(storage,'whatsapp.db'),candidate,ownPhone,includeNewChats,includeGaps);
       publishPhonePreview(storage,candidate);
-      removeUpload(p);jobs.set(storage,{state:'ready'});
-    }catch(e){jobs.set(storage,{state:'failed',error:'Analysis failed: check the key, supported format, account overlap and external disk space. The encrypted upload is retained for retry.'});}
-    finally{key=null;if(scratch)fs.rmSync(scratch,{recursive:true,force:true});busy.delete(storage);}
+      // Also discard an obsolete incomplete browser upload after successful
+      // local replacement so it does not block the explicit merge approval.
+      removeUpload(p);
+      jobs.set(storage,{state:'ready'});
+    }catch(e){
+      jobs.set(storage,{state:'failed',error:local
+        ?'Local analysis failed: check the key, supported backup format, identity overlap and available disk space. The local encrypted file and previous preview are retained.'
+        :'Analysis failed: check the key, supported format, account overlap and external disk space. The encrypted upload is retained for retry.'});
+    }finally{
+      key=null;
+      if(scratch)fs.rmSync(scratch,{recursive:true,force:true});
+      busy.delete(storage);
+    }
   })();
   return {accepted:true};
 }
+function sameLocalStat(a,b){
+  return a&&b&&a.dev===b.dev&&a.ino===b.ino&&a.size===b.size
+    &&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
+}
+export function startPhoneAnalysis(storage,key,ownPhone,includeNewChats=false,includeGaps=false){
+  const p=paths(storage);assertIdle(storage,p);
+  const u=getUpload(p);
+  if(!u||u.received!==u.size||typeof key!=='string'||!(/^[0-9a-fA-F]{64}$/.test(key)))
+    throw Error('Upload is incomplete or key is invalid');
+  const maxPlain=diskBudget(storage,u.size,u.received);
+  return queueAnalysis(storage,key,ownPhone,includeNewChats,includeGaps,
+    uploadPaths(p).file,{maxPlain});
+}
+export function startLocalPhoneAnalysis(storage,key,ownPhone,includeNewChats=false,includeGaps=false){
+  const p=paths(storage);assertIdle(storage,p);
+  const local=localPhoneImportStatus(storage);
+  if(local.state!=='ready')throw Error('Local encrypted backup is still copying or settling');
+  if(typeof key!=='string'||!(/^[0-9a-fA-F]{64}$/.test(key)))throw Error('Invalid encryption key');
+  const source=path.join(local.folder,LOCAL_FILENAME);
+  const st=fs.lstatSync(source);
+  if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size!==local.size)
+    throw Error('Local file changed while preparing');
+  const maxPlain=diskBudget(storage,st.size,0); // Includes a private encrypted snapshot.
+  return queueAnalysis(storage,key,ownPhone,includeNewChats,includeGaps,source,
+    {local:true,maxPlain,expectedStat:st});
+}
 export function phoneImportStatus(storage){
   const p=paths(storage);const preview=readPreview(p);const upload=getUpload(p);const job=jobs.get(storage)||null;
-  if(!preview)return {busy:busy.has(storage),preview:null,upload,job,requested:phoneImportPending(storage),rollbackPresent:phoneImportOwnsRollback(storage),report:jsonRead(p.reportFile)};
-  return {busy:busy.has(storage),preview,upload,job,...mergeStatus(storage,p.transferFile,p.reportFile,p.requestFile)};
+  const local=localPhoneImportStatus(storage);
+  if(!preview)return {busy:busy.has(storage),preview:null,upload,local,job,requested:phoneImportPending(storage),rollbackPresent:phoneImportOwnsRollback(storage),report:jsonRead(p.reportFile)};
+  return {busy:busy.has(storage),preview,upload,local,job,...mergeStatus(storage,p.transferFile,p.reportFile,p.requestFile)};
 }
 export function preparePhoneImport(storage){
   const p=paths(storage);if(busy.has(storage)||mergeStatus(storage).requested)throw Error('Another import is pending');

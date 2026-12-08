@@ -4,6 +4,33 @@
   const status=el('status');
   let active=false;
   let poll=null;
+  let localPoll=null;
+  let lastBlocked=false;
+  const mib=n=>(n/1048576).toFixed(1)+' MiB';
+  function localMessage(s){
+    switch(s?.state){
+      case 'missing': return 'Waiting for encrypted backup in '+s.folder+'/'+s.filename+'. Copy as .part, then rename when complete.';
+      case 'copying': return 'Copy in progress ('+mib(s.size||0)+'). Once the .part file is renamed, the app will check that it has stopped changing.';
+      case 'settling': return 'Encrypted file detected ('+mib(s.size)+'). Checking that copying has finished: '+s.remainingSeconds+' seconds remaining.';
+      case 'ready': return 'Encrypted backup ready ('+mib(s.size)+'). Enter the 64-character key and select Analyse database from Home Assistant folder.';
+      default: return 'Local import inbox unavailable. Verify the folder and its permissions on /media/storage.';
+    }
+  }
+  async function refreshLocal(){
+    try{
+      const local=await call('local-status');
+      el('local-status').textContent=localMessage(local);
+      el('local-analyze').disabled=active||lastBlocked||local.state!=='ready';
+    }catch{
+      el('local-status').textContent='Cannot check local inbox right now. Will retry automatically.';
+      el('local-analyze').disabled=true;
+    }finally{
+      if(localPoll)clearTimeout(localPoll);
+      localPoll=setTimeout(refreshLocal,5000);
+      localPoll?.unref?.(); // Node synthetic UI tests must not be held open by the watcher.
+    }
+  }
+
   async function call(action,options={}){
     const response=await fetch('api/phone-import/'+action,{cache:'no-store',...options});
     const data=await response.json().catch(()=>({error:'Private import request failed'}));
@@ -87,12 +114,14 @@
   }
   async function refresh(){
     const s=await call('status');const p=s.preview;
+    lastBlocked=!!(s.busy||s.requested||s.rollbackPresent);
+    el('local-analyze').disabled=active||lastBlocked||s.local?.state!=='ready';
     el('prepare').disabled=active||s.busy||s.requested||s.rollbackPresent||!!s.upload||!s.ready||!p?.additional;
     el('cancel').disabled=active||s.busy||s.requested||s.rollbackPresent||!(p||s.upload);
     el('finalise').disabled=active||!s.rollbackPresent||!s.report?.success;
     el('cancel').textContent=s.upload?'Discard replacement upload':'Discard preview';
     const retained=p&&s.upload?' Previous preview retained: '+p.additional+' eligible messages.':'';
-    if(s.job?.state==='decrypting'||s.job?.state==='analysing')status.textContent=s.job.state==='decrypting'?'Authenticating and decrypting locally…':'Analysing message history locally…';
+    if(['copying-local','decrypting','analysing'].includes(s.job?.state))status.textContent=s.job.state==='copying-local'?'Taking private snapshot of local encrypted backup…':s.job.state==='decrypting'?'Authenticating and decrypting locally…':'Analysing message history locally…';
     else if(s.job?.state==='failed')status.textContent=s.job.error+retained;
     else if(s.report?.success&&s.rollbackPresent)status.textContent='Imported '+s.report.added+' messages. Verify search and history before finalising, then run a fresh encrypted backup.';
     else if(s.report?.success===false)status.textContent='Import failed at restart; contact the administrator. Existing archive should be retained.';
@@ -100,14 +129,38 @@
     else if(s.upload)status.textContent='Encrypted upload: '+Math.floor(100*s.upload.received/s.upload.size)+'%. Select the same file to resume.'+retained;
     else if(p)status.textContent='Matched '+p.overlap+' existing messages; '+p.additional+' eligible messages (including '+p.newChatMessages+' in '+p.newChats+' phone-only conversations); '+p.skippedIdentity+' unresolved identities, '+p.skippedInRange+' in-range gaps skipped, '+(p.recoveredInRange||0)+' in-range gaps recovered, '+p.skippedSuppressed+' suppressed, '+p.skippedUnsupported+' unsupported and '+p.skippedDuplicate+' duplicate/ambiguous rows skipped.'+(p.unsupportedTypes?' Unsupported type counts: '+Object.entries(p.unsupportedTypes).map(([type,n])=>type+': '+n).join(', '):'');
     else status.textContent='No staged phone import.';
-    if(s.job?.state==='decrypting'||s.job?.state==='analysing'){if(!poll)poll=setTimeout(()=>{poll=null;refresh().catch(()=>{});},2000);}
+    if(['copying-local','decrypting','analysing'].includes(s.job?.state)){if(!poll)poll=setTimeout(()=>{poll=null;refresh().catch(()=>{});},2000);}
   }
   async function post(action,confirmText){
     const headers={'X-WhatsApp-Phone-Import':'1'};
     if(confirmText)headers['X-WhatsApp-Import-Confirm']=confirmText;
     await call(action,{method:'POST',headers});await refresh();
   }
-  async function action(fn){if(active)return;active=true;el('analyze').disabled=true;try{await fn();}catch(e){status.textContent=e.message;}finally{active=false;el('analyze').disabled=false;try{const s=await call('status');el('prepare').disabled=s.busy||s.requested||s.rollbackPresent||!!s.upload||!s.ready||!s.preview?.additional;el('cancel').disabled=s.busy||s.requested||s.rollbackPresent||!(s.preview||s.upload);el('finalise').disabled=!s.rollbackPresent||!s.report?.success;}catch{}}}
+  async function action(fn){
+    if(active)return;
+    active=true;
+    el('analyze').disabled=true;
+    el('local-analyze').disabled=true;
+    try{await fn();}
+    catch(e){status.textContent=e.message;}
+    finally{
+      active=false;el('analyze').disabled=false;
+      try{await refresh();}catch{}
+      refreshLocal().catch(()=>{});
+    }
+  }
+  el('local-analyze').addEventListener('click',()=>action(async()=>{
+    const key=el('key').value.replace(/\s/g,'');
+    if(!(/^[0-9a-fA-F]{64}$/.test(key)))throw Error('Enter the 64-character WhatsApp backup encryption key.');
+    const local=await call('local-status');
+    if(local.state!=='ready')throw Error('Local encrypted file is not ready. Keep copying or allow the stability check to finish.');
+    const headers={'X-WhatsApp-Phone-Import':'1','Content-Type':'application/json',
+      'X-WhatsApp-Include-New-Chats':el('new-chats').checked?'1':'0',
+      'X-WhatsApp-Include-Gaps':el('gaps').checked?'1':'0'};
+    await call('analyze-local',{method:'POST',headers,body:JSON.stringify({key})});
+    el('key').value='';
+    await refresh();
+  }));
   el('analyze').addEventListener('click',()=>action(async()=>{
     const file=el('file').files[0],key=el('key').value.replace(/\s/g,'');
     if(!file||!file.name.endsWith('.crypt15')||!(/^[0-9a-fA-F]{64}$/.test(key)))throw Error('Select a full .crypt15 database and enter its 64-character hex key.');
@@ -125,4 +178,5 @@
   el('cancel').addEventListener('click',()=>action(()=>post('cancel')));
   el('finalise').addEventListener('click',()=>{if(window.confirm('Have you verified the imported archive? Finalising removes temporary plaintext files and the local rollback copy.'))action(()=>post('finalise','FINALISE VERIFIED IMPORT'));});
   refresh().catch(()=>{status.textContent='Could not read phone import status.';});
+  refreshLocal().catch(()=>{});
 })();
