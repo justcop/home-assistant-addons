@@ -184,6 +184,8 @@ def apply_action(state, action, data):
             state['income_sources'].append(name)
     elif action == 'income_category_rules':
         state['income_category_rules'] = deepcopy(data['rules'])
+        if 'mortgage_payment_category' in data:
+            state['mortgage_payment_category'] = data['mortgage_payment_category']
     elif action == 'remove_income_source':
         name = str(data['name']).strip()
         if name not in state['income_sources']:
@@ -436,6 +438,7 @@ class Handler(BaseHTTPRequestHandler):
                         sid = hub.fill_draft(state)
                         snapshot = next(s for s in state['snapshots'] if s['id'] == sid)
                         hub.prefill_income(state, snapshot)
+                        hub.prefill_mortgage_interest(state, snapshot)
                         self.server.trading212.apply(snapshot, results)
                         return sid
                     revision,result_id=self.server.store.mutate(data['revision'],'moneyhub_draft',imported_draft)
@@ -477,6 +480,7 @@ class Handler(BaseHTTPRequestHandler):
                     snapshot = next(s for s in state['snapshots'] if s['id'] == sid)
                     self.server.moneyhub.prefill_balances(snapshot)
                     self.server.moneyhub.prefill_income(state, snapshot)
+                    self.server.moneyhub.prefill_mortgage_interest(state, snapshot)
                     self.server.trading212.apply(snapshot, results)
                     return sid
                 revision,result=self.server.store.mutate(data['revision'],reason,imported_new)
