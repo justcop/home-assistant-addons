@@ -11,6 +11,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from lifestage import LifeStageClient, LifeStageError, Reauthenticate
+import category_catalogue
 
 
 def today():
@@ -175,6 +176,8 @@ def validate_export(payload, state):
             day_value(meta['last_range'].get(k))
     if meta.get('owner_hash') is not None:
         text_value(meta['owner_hash'],200)
+    if 'category_catalogue' in meta:
+        category_catalogue.validate_saved(meta['category_catalogue'])
     return accounts,transactions
 
 
@@ -190,7 +193,7 @@ def restore_data(con, payload, state):
         con.execute('INSERT INTO mh_mapping VALUES(?,?,?)',(m['uid'],m['account_id'],m['multiplier']))
     # No session/token/password ever belongs in an export. Background sync stays
     # off after a restore until the user explicitly enables it again.
-    for k in ('owner_hash','last_sync','last_range'):
+    for k in ('owner_hash','last_sync','last_range','category_catalogue'):
         if k in payload['meta']:
             set_meta(con,k,payload['meta'][k])
 
@@ -208,8 +211,9 @@ def insert_records(con,accounts,transactions):
 
 
 class Moneyhub:
-    def __init__(self, path, client=None, saved_email="", saved_password=""):
+    def __init__(self, path, client=None, saved_email="", saved_password="", catalogue_refresh=category_catalogue.refresh):
         self.path=str(path)
+        self.catalogue_refresh=catalogue_refresh
         Path(path).parent.mkdir(parents=True,exist_ok=True)
         self.saved_email=saved_email
         self.saved_password=saved_password
@@ -310,6 +314,20 @@ class Moneyhub:
                 raise LifeStageError('That account is already mapped. Unmap it first to avoid counting it twice.')
             con.execute('INSERT OR REPLACE INTO mh_mapping VALUES(?,?,?)',(uid,account_id,multiplier))
 
+    def categories(self):
+        with closing(self.connect()) as con:
+            con.execute('BEGIN')
+            metadata={r[0]:json.loads(r[1]) for r in con.execute("SELECT key,body FROM mh_meta WHERE key='category_catalogue'")}
+            catalogue=metadata.get('category_catalogue',{})
+            observed={r[0] for r in con.execute("SELECT DISTINCT json_extract(body,'$.category') FROM mh_transactions")}
+            state=json.loads(con.execute('SELECT body FROM state WHERE id=1').fetchone()[0])
+            for rule in state.get('income_category_rules',{}).values():
+                observed.update(rule['category_ids'])
+        items=category_catalogue.entries(catalogue,observed)
+        return {'items':items,'errors':catalogue.get('errors',{}),
+                'last_sync':catalogue.get('last_sync'),
+                'unresolved_count':sum(bool(c.get('unresolved')) for c in items)}
+
     def transactions(self, search='', account='', offset=0):
         offset=max(0,int(offset))
         clauses=["json_extract(t.body,'$.deleted')=0"]
@@ -323,10 +341,14 @@ class Moneyhub:
         with closing(self.connect()) as con:
             total=con.execute('SELECT count(*) FROM mh_transactions t WHERE '+where,args).fetchone()[0]
             rows=con.execute('SELECT t.body,a.body FROM mh_transactions t LEFT JOIN mh_accounts a ON t.account_uid=a.uid WHERE '+where+' ORDER BY t.day DESC,t.uid LIMIT 100 OFFSET ?',args+[offset]).fetchall()
+        labels={c['id']:c for c in self.categories()['items']}
         result=[]
         for raw,account_body in rows:
             t=json.loads(raw);provider=t.pop('raw',{})
             t['category_confirmed']=provider.get('categoryIdConfirmed') is True
+            category=labels.get(t['category'],{})
+            t['category_name']=category.get('name','')
+            t['category_group']=category.get('group','')
             t['account_name']=json.loads(account_body)['name'] if account_body else 'Unknown account'
             result.append(t)
         return {'items':result,'total':total,'offset':offset}
@@ -390,6 +412,10 @@ class Moneyhub:
                 if until==last:
                     break
                 cursor=until  # overlap boundaries, then deduplicate by provider ID
+            with self.state_lock:
+                self.job['message']='Refreshing category catalogue…'
+            catalogue=self.catalogue_refresh(self.client,self.meta().get('category_catalogue',{}))
+            catalogue['last_sync']=stamp()
             self.client.save()
             with closing(self.connect()) as con, con:
                 con.execute('BEGIN IMMEDIATE')
@@ -401,13 +427,15 @@ class Moneyhub:
                 con.executemany('DELETE FROM mh_mapping WHERE uid=?', ((uid,) for uid in stale_ids))
                 con.executemany('DELETE FROM mh_accounts WHERE uid=?', ((uid,) for uid in stale_ids))
                 insert_records(con,accounts,transactions.values())
+                set_meta(con,'category_catalogue',catalogue)
                 set_meta(con,'last_sync',stamp())
                 set_meta(con,'last_range',{'start':first.isoformat(),'end':last.isoformat()})
                 set_meta(con,'owner_hash',self.client.owner_hash)
             added=len(set(transactions)-old)
             removed=f' {len(stale_ids)} removed source accounts purged.' if stale_ids else ''
+            category_warning=' Some category reference data could not be refreshed; see category mappings.' if catalogue.get('errors') else ''
             with self.state_lock:
-                self.job={'running':False,'message':f'Sync complete. {added} new transactions, {len(transactions)-added} refreshed.{removed}','error':None}
+                self.job={'running':False,'message':f'Sync complete. {added} new transactions, {len(transactions)-added} refreshed.{removed}{category_warning}','error':None}
         except Reauthenticate as exc:
             self.client.forget()
             with self.state_lock:

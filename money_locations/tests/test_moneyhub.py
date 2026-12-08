@@ -13,6 +13,7 @@ from server import Store, apply_action
 from lifestage import LifeStageClient, LifeStageError, Reauthenticate, derive_intermediate_secret, NoRedirects
 from moneyhub import Moneyhub, today, account_record
 from model import blank_state, problems, new_snapshot
+import category_catalogue
 
 
 class FakeClient:
@@ -24,6 +25,8 @@ class FakeClient:
         self.challenge_until=0
         self.requests=[]
         self.fail_on=None
+        self.custom=[{'uid':'custom-rent','name':'Rental income','categoryGroup':9}]
+        self.category_fail=False
         self.accounts=[{'uid':'source-bank','accountName':'Example bank','bankName':'Fixture bank',
                         'type':'cash','currency':'GBP','currentBalance':{'amount':123.45,'date':today().isoformat()}}]
         self.txns=[{'uid':'tx-1','accountUid':'source-bank','date':today().isoformat(),
@@ -34,6 +37,12 @@ class FakeClient:
         if self.fail_on and len(self.requests)>=self.fail_on:
             raise LifeStageError('Synthetic provider unavailable.')
         return copy.deepcopy(self.accounts if path=='/apiv2/accounts' else self.txns)
+
+    def api_call(self, method, path):
+        assert (method,path)==('GET','/apiV2/customCategories')
+        if self.category_fail:
+            raise LifeStageError('Fixture category request failed.')
+        return {'data':{'result':copy.deepcopy(self.custom)}}
 
     def save(self):
         pass
@@ -49,10 +58,17 @@ class ImportTests(unittest.TestCase):
         self.path=Path(self.temp.name)/'money.sqlite'
         self.store=Store(self.path)
         self.client=FakeClient()
-        self.hub=Moneyhub(self.path,self.client)
+        self.hub=Moneyhub(self.path,self.client,catalogue_refresh=lambda client,old: category_catalogue.refresh(client,old,self.reference))
         self.seed=blank_state()
         self.seed['accounts']=[{'id':'bank','name':'Local bank','type':'Cash','wrapper':'None','active':True}]
         self.store.mutate(0,'import',lambda s:apply_action(s,'import',{'state':self.seed}))
+
+    @staticmethod
+    def reference(resource):
+        if resource=='standard-category-groups':
+            return {'data':[{'id':'group:9','key':'income'}]}
+        return {'data':[{'categoryId':'std:salary-fixture','legacyId':29,
+                        'key':'salary','group':'group:9'}]}
 
     def tearDown(self):
         if self.hub.worker:
@@ -184,6 +200,42 @@ class ImportTests(unittest.TestCase):
         self.hub.prefill_income(state,draft)
         self.assertEqual(draft['income']['Salary'],'')
         self.assertIn('No income was prefilled',draft['lifestage_income']['warnings'][0])
+
+    def test_category_catalogue_refresh_and_income_mapping(self):
+        self.client.txns[0].update(categoryId=29,amount=1200)
+        self.client.txns.append(dict(self.client.txns[0],uid='rent',categoryId='custom-rent',amount=450))
+        self.sync(30)
+        catalogue=self.hub.categories()
+        self.assertFalse(catalogue['errors'])
+        by_id={c['id']:c for c in catalogue['items']}
+        self.assertEqual(by_id['29']['name'],'Salary')
+        self.assertEqual(by_id['custom-rent']['group'],'Income')
+        self.assertEqual(self.hub.transactions()['items'][1]['category_name'],'Salary')
+        state=copy.deepcopy(self.seed)
+        state['income_sources']=['Salary','Rent']
+        state['income_category_rules']={'Salary':{'category_ids':['29']},'Rent':{'category_ids':['custom-rent']}}
+        previous=new_snapshot(state,(today()-timedelta(days=30)).isoformat())
+        previous['status']='final'
+        state['snapshots'].append(previous)
+        draft=new_snapshot(state,today().isoformat())
+        self.hub.prefill_income(state,draft)
+        self.assertEqual(draft['income'],{'Salary':'1200.00','Rent':'450.00'})
+        self.client.custom[0]['name']='Lodger income'
+        self.sync()
+        self.assertEqual({c['id']:c for c in self.hub.categories()['items']}['custom-rent']['name'],'Lodger income')
+        self.client.category_fail=True
+        self.client.txns[0]['amount']=1250
+        self.sync()
+        self.assertIsNone(self.hub.status()['job']['error'])
+        self.assertIn('custom',self.hub.categories()['errors'])
+        self.assertEqual({c['id']:c for c in self.hub.categories()['items']}['custom-rent']['name'],'Lodger income')
+
+    def test_category_catalogue_unknown_ids_are_not_guessed(self):
+        self.client.txns[0]['categoryId']=999
+        self.sync()
+        entry=next(c for c in self.hub.categories()['items'] if c['id']=='999')
+        self.assertTrue(entry['unresolved'])
+        self.assertIn('999',entry['name'])
 
     def test_partial_provider_failure_keeps_previous_data(self):
         self.sync()

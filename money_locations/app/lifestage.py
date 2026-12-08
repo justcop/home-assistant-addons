@@ -123,7 +123,7 @@ class LifeStageClient:
 
     def api_call(self, method, path, data=None, params=None):
         if (method, path) not in {('POST', '/login'), ('GET', '/apiv2/accounts'),
-                                 ('GET', '/apiV2/transactions')}:
+                                 ('GET', '/apiV2/transactions'), ('GET', '/apiV2/customCategories')}:
             raise LifeStageError('Unsupported LifeStage operation.')
         url = API_BASE + path + ('?' + parse.urlencode(params) if params else '')
         headers = {'Accept': 'application/json', 'Origin': 'https://wpsa-app.com',
@@ -145,7 +145,7 @@ class LifeStageClient:
                 if 'json' not in resp.headers.get('Content-Type', ''):
                     raise Reauthenticate('LifeStage did not return data. Please reconnect.')
                 result = json.loads(raw, parse_float=str)
-                if not isinstance(result, dict):
+                if not isinstance(result, dict) and not (path == '/apiV2/customCategories' and isinstance(result, list)):
                     raise LifeStageError('LifeStage returned an unexpected response format.')
                 return result
         except error.HTTPError as exc:
