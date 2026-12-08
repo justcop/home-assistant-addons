@@ -119,11 +119,16 @@
         <section class="backup-card">
           <h3>Import phone history (Android)</h3>
           <p>Use a fresh full msgstore.db.crypt15 backup and its 64-character encryption key. Decryption takes place on this Home Assistant server. You can include missing messages within existing conversations and phone-only conversations. Known deletions are still blocked. Re-analysis retains the previous preview until a new candidate passes validation. Media files are not copied. Encrypted uploads up to 16 GiB are resumable, subject to available external storage.</p>
-          <label>Encrypted database <input id="phone-import-file" type="file" accept=".crypt15"></label>
-          <label>WhatsApp backup key <input id="phone-import-key" type="password" autocomplete="off" spellcheck="false"></label>
+          <p><strong>Preferred: copy the encrypted backup directly onto Home Assistant.</strong> Place it in <code>/media/storage/whatsapp-phone-import-inbox/</code> as <code>msgstore.db.crypt15</code>. For a safe transfer, copy it as <code>msgstore.db.crypt15.part</code> and rename it after the copy completes. The app checks the folder automatically; it waits for the final file to remain unchanged for 90 seconds before enabling analysis. No browser upload is needed.</p>
+          <p id="phone-import-local-status" role="status" aria-live="polite">Checking Home Assistant import folder…</p>
+          <label>WhatsApp backup key (enter only when the file is ready) <input id="phone-import-key" type="password" autocomplete="off" spellcheck="false"></label>
+          <button id="phone-import-local-analyze" type="button" disabled>Analyse database from Home Assistant folder</button>
+          <details><summary>Alternative: upload the encrypted file from this browser</summary>
+            <label>Encrypted database <input id="phone-import-file" type="file" accept=".crypt15"></label>
+            <button id="phone-import-analyze" type="button">Upload and analyse in browser</button>
+          </details>
           <label><input id="phone-import-new-chats" type="checkbox"> Include phone-only conversations with stable phone/group IDs (may create a separate conversation if an old identity cannot be matched)</label>
           <label><input id="phone-import-gaps" type="checkbox"> Include missing messages within existing date ranges (use a fresh phone backup; deletions not observed by the archive cannot be verified)</label>
-          <button id="phone-import-analyze" type="button">Analyse before importing</button>
           <p id="phone-import-status" role="status" aria-live="polite"></p>
           <button id="phone-import-prepare" type="button" disabled>Approve staged import</button>
           <button id="phone-import-cancel" type="button" disabled>Discard preview</button>
