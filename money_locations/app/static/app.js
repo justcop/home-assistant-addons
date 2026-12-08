@@ -1,4 +1,5 @@
 "use strict";
+let spendingSummary = null;
 let state,
   revision,
   reports,
@@ -144,6 +145,42 @@ function longerView() {
   const per30 = (key) => totalDays ? (sum(recent, key) * 30) / totalDays : null;
   return `<section class="panel"><h2>The longer view</h2><p class="muted subtle">Rates are normalised to 30 days so uneven snapshot intervals are comparable. These use the latest ${recent.length} intervals. Imported estimates remain provisional.</p><div class="cards">${metric("Average inferred savings / 30 days", per30("savings"))}${metric("Average net return / 30 days", per30("net_return"))}${metric("Cumulative inferred savings", sum(periods, "savings"), "Since " + day(reports[0].date))}${metric("Cumulative net return", sum(periods, "net_return"), "Since " + day(reports[0].date))}</div></section>`;
 }
+function spendingOverviewMetric(r) {
+  if(today() < "2026-12-01") return metric("Inferred spending", r.adjusted_spending, "After excluded payments");
+  const m=spendingSummary?.months?.at(-1);
+  return `<a class="card" href="#spending"><span class="muted">Calendar-month spending</span><strong class="metric">${plainGbp(m?.total)}</strong><small class="muted">${m ? esc(monthLabel(m.month)) + " · " + (m.range_covered ? "Month to date" : "Partial sync") : "LifeStage · from December 2026"}</small></a>`;
+}
+
+function monthLabel(month) {
+  return new Date(month+"-01T12:00:00").toLocaleDateString("en-GB",{month:"long",year:"numeric"});
+}
+function spendingPage(d) {
+  const m=d.months.find(row=>row.month===d.selected);
+  const current=d.months.at(-1), previous=d.months.at(-2);
+  const moneyText=v=>plainGbp(v);
+  const card=(label,value,note="")=>`<div class="card"><span class="muted">${esc(label)}</span><strong class="metric">${moneyText(value)}</strong><small class="muted">${esc(note)}</small></div>`;
+  const reviewCount=Object.values(m.review).reduce((a,b)=>a+b,0);
+  const status=row=>row.current ? (row.range_covered?"Month to date · provisional":"Month to date · incomplete sync") : row.complete?"Full requested month · revisable":"Incomplete sync coverage";
+  const reviewText=Object.entries(m.review).map(([k,n])=>`<li>${esc(k)}: ${n}</li>`).join("");
+  const rows=(transactions)=>transactions.map(t=>`<tr><td>${esc(day(t.date))}</td><td>${esc(t.description)}<small>${esc(t.account)}</small></td><td>${esc(t.category)}<small>${esc(t.group)}</small></td><td class="num">${t.currency==="GBP"?gbp(t.amount):esc(t.currency)+" "+esc(t.amount)}</td><td>${t.included?"Included":"Not counted"}${t.review?`<small>${esc(t.review)}</small>`:""}</td></tr>`).join("");
+  const transactionTable=transactions=>`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Description</th><th>Category</th><th class="num">Amount</th><th>Treatment</th></tr></thead><tbody>${rows(transactions)||'<tr><td colspan="5">No matching transactions.</td></tr>'}</tbody></table></div>`;
+  const max=Math.max(1,...d.months.map(x=>Math.abs(x.total||0)));
+  const trend=d.months.slice().reverse().map(x=>`<tr><td><a href="#spending/${esc(x.month)}">${esc(monthLabel(x.month))}</a></td><td class="num">${moneyText(x.total)}</td><td><div style="width:${Math.max(0,Math.min(100,Math.abs(x.total||0)/max*100))}%;height:8px;background:currentColor;opacity:.55;border-radius:4px"></div></td><td>${esc(status(x))}</td></tr>`).join("");
+  return heading("Spending","Actual LifeStage expenditure by calendar month, from December 2026.",'<a class="button" href="#moneyhub">Sync LifeStage</a>')+
+    `<div class="cards">${card("This month",current.total,monthLabel(current.month)+" · "+status(current))}${card("Previous month",previous?.total,previous?monthLabel(previous.month):"Available from January 2027")}${card("Annualised expenditure",d.annualised,d.annual_months?"Based on "+d.annual_months+" completed month(s)":"Awaiting first completed month")}</div>
+    <section class="panel"><h2>Monthly spending trend</h2><div class="table-wrap"><table><thead><tr><th>Month</th><th class="num">Net spending</th><th>Relative spending</th><th>Coverage</th></tr></thead><tbody>${trend}</tbody></table></div><div class="cards">${[3,6,12].map(n=>card(n+"-month average",d.averages[String(n)],"Completed months only")).join("")}</div></section>
+    <section class="panel"><h2>${esc(monthLabel(m.month))}</h2><p class="muted subtle">${esc(status(m))}. Last successful sync: ${d.last_sync?esc(new Date(d.last_sync).toLocaleString("en-GB")):"Never"}. Covers transactions received from LifeStage; ${d.source_count} currently listed source accounts. Missing accounts or provider history may understate spending. Even completed months are recalculated from the latest data.</p>
+    ${!m.range_covered?'<p class="notice">The requested LifeStage sync range does not yet cover this month through its reporting date. Do not treat the total as complete.</p>':""}
+    ${Object.values(d.category_errors||{}).map(w=>`<p class="notice">${esc(w)} Category classification may be incomplete.</p>`).join("")}
+    <div class="cards">${card("Net spending",m.total)}${card("Outgoing spending",m.total===null?null:m.gross)}${card("Refunds / credits",m.total===null?null:m.refunds)}</div>
+    <p class="muted subtle">${m.count} counted transactions. Transfer and income categories, pending payments and duplicate records are excluded. Mortgage interest stays in the snapshot investment-cost calculation.</p>
+    ${Object.entries(m.excluded).map(([k,n])=>`<span class="badge">${esc(k)}: ${n}</span> `).join("")}
+    ${reviewCount?`<div class="notice"><strong>${reviewCount} transactions require review</strong><ul>${reviewText}</ul><p>Uncategorised outgoing transactions are included; unclear credits, conflicting duplicates, non-GBP and split transactions are not counted until resolved.</p></div>`:""}
+    </section><section class="panel"><h2>Spending by category</h2>
+    ${d.groups.map(g=>`<details><summary>${esc(g.name)} · ${moneyText(g.net)} · ${g.count} transactions</summary><div class="table-wrap"><table><thead><tr><th>Category</th><th class="num">Net spending</th><th>Count</th></tr></thead><tbody>${g.categories.map(c=>`<tr><td>${esc(c.name)}</td><td class="num">${moneyText(c.net)}</td><td>${c.count}</td></tr>`).join("")}</tbody></table></div>${transactionTable(d.transactions.filter(t=>t.included&&t.group===g.name))}</details>`).join("")||'<p class="muted">No spending transactions available for this month.</p>'}</section>
+    <section class="panel"><h2>Transaction review</h2><details><summary>All counted and flagged transactions (${d.transactions.length})</summary>${transactionTable(d.transactions)}</details>${reviewCount?`<details open><summary>Transactions requiring review (${reviewCount})</summary>${transactionTable(d.transactions.filter(t=>t.review))}</details>`:""}<p class="muted subtle">Correct categories in LifeStage and sync again. Changes to earlier months update this report without modifying finalised financial snapshots.</p></section>`;
+}
+
 function overview() {
   const r = reports.at(-1);
   if (!r)
@@ -160,7 +197,7 @@ function overview() {
       `Latest snapshot · ${day(r.date)}`,
       `<a class="button primary" href="#checkin">New check-in</a>`,
     ) +
-    `<div class="section-row">${badge(r)}<label class="toggle"><input type="checkbox" id="home-toggle" ${includeHome ? "checked" : ""}>Include home value</label></div><div class="cards">${metric(includeHome ? "Total net worth including home" : "Net financial assets", includeHome ? r.with_home : r.net_worth, includeHome ? (r.home_value_date ? "Home valued " + day(r.home_value_date) : "Add a valuation in settings") : "Includes mortgage; excludes property value", true)}${metric("Inferred savings", r.savings, "Includes mortgage principal")}${metric("Net investment return", r.net_return, "After allocated mortgage interest")}${metric("Inferred spending", r.adjusted_spending, "After excluded payments")}</div>${r.warnings.length ? `<div class="notice"><strong>Worth checking</strong><ul>${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}<div class="grid-two"><section class="panel"><div class="section-row"><h2>How your position has changed</h2></div>${chart(reports, includeHome ? "with_home" : "net_worth")}</section><section class="panel"><h2>This period, explained</h2><p class="muted subtle">${day(r.previous_date)} to ${day(r.date)} · ${r.days ?? 0} days</p>${breakdown(r)}<p class="subtle"><button class="history-button" data-report="${r.id}">See the full calculation</button></p></section></div><div class="grid-two"><section class="panel"><h2>Where your money is</h2><div class="breakdown">${Object.entries(
+    `<div class="section-row">${badge(r)}<label class="toggle"><input type="checkbox" id="home-toggle" ${includeHome ? "checked" : ""}>Include home value</label></div><div class="cards">${metric(includeHome ? "Total net worth including home" : "Net financial assets", includeHome ? r.with_home : r.net_worth, includeHome ? (r.home_value_date ? "Home valued " + day(r.home_value_date) : "Add a valuation in settings") : "Includes mortgage; excludes property value", true)}${metric("Inferred savings", r.savings, "Includes mortgage principal")}${metric("Net investment return", r.net_return, "After allocated mortgage interest")}${spendingOverviewMetric(r)}</div>${r.warnings.length ? `<div class="notice"><strong>Worth checking</strong><ul>${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}<div class="grid-two"><section class="panel"><div class="section-row"><h2>How your position has changed</h2></div>${chart(reports, includeHome ? "with_home" : "net_worth")}</section><section class="panel"><h2>This period, explained</h2><p class="muted subtle">${day(r.previous_date)} to ${day(r.date)} · ${r.days ?? 0} days</p>${breakdown(r)}<p class="subtle"><button class="history-button" data-report="${r.id}">See the full calculation</button></p></section></div><div class="grid-two"><section class="panel"><h2>Where your money is</h2><div class="breakdown">${Object.entries(
       r.totals,
     )
       .filter(([k, v]) => v)
@@ -180,7 +217,7 @@ function detailed(r) {
       `${day(r.previous_date)} to ${day(r.date)}`,
       `<button data-edit="${r.id}">Edit figures</button><button data-reopen="${r.id}">Reopen as draft</button><a class="button" href="#history">All history</a>`,
     ) +
-    `${badge(r)}${r.warnings.map((w) => `<div class="notice">${esc(w)}</div>`).join("")}<div class="cards">${metric("Net financial assets", r.net_worth, "Includes mortgage; excludes property value", true)}${metric("Inferred savings", r.savings)}${metric("Net investment return", r.net_return)}${metric("Inferred spending", r.adjusted_spending)}</div><div class="grid-two"><section class="panel"><h2>Period breakdown</h2>${breakdown(r)}<p class="muted subtle">Savings is inferred from the balance movement after investment return, tax benefits and exceptional capital changes. This is an accounting breakdown, not an independent reconciliation check.</p></section><section class="panel"><h2>Income and spending</h2><div class="breakdown">${Object.entries(
+    `${badge(r)}${r.warnings.map((w) => `<div class="notice">${esc(w)}</div>`).join("")}<div class="cards">${metric("Net financial assets", r.net_worth, "Includes mortgage; excludes property value", true)}${metric("Inferred savings", r.savings)}${metric("Net investment return", r.net_return)}${metric(r.date >= "2026-12-01" ? "Inferred spending (cross-check)" : "Inferred spending", r.adjusted_spending)}</div><div class="grid-two"><section class="panel"><h2>Period breakdown</h2>${breakdown(r)}<p class="muted subtle">Savings is inferred from the balance movement after investment return, tax benefits and exceptional capital changes. This is an accounting breakdown, not an independent reconciliation check.</p></section><section class="panel"><h2>Income and spending</h2><div class="breakdown">${Object.entries(
       state.snapshots.find((s) => s.id === r.id)?.income || {},
     )
       .map(
@@ -189,7 +226,7 @@ function detailed(r) {
       )
       .join(
         "",
-      )}<div class="total"><span>Income total</span><strong>${gbp(r.income)}</strong></div><div><span>Excluded payments</span><strong>${gbp(r.excluded_payments)}</strong></div><div><span>Adjusted income</span><strong>${gbp(r.adjusted_income)}</strong></div><div><span>Less inferred savings</span><strong>${gbp(r.savings)}</strong></div><div class="total"><span>Inferred adjusted spending</span><strong>${gbp(r.adjusted_spending)}</strong></div></div></section></div><section class="panel"><h2>Investment returns</h2><p class="muted subtle">Mortgage interest is allocated by closing stocks and P2P balances. Percentage return is a simple comparison with the opening balance, useful as a sanity check rather than a money-weighted performance measure.</p><div class="table-wrap"><table><thead><tr><th>Type</th><th class="num">Balance</th><th class="num">Gross return</th><th class="num">Gross %</th><th class="num">Mortgage cost</th><th class="num">Net return</th></tr></thead><tbody>${Object.entries(
+      )}<div class="total"><span>Income total</span><strong>${gbp(r.income)}</strong></div><div><span>Excluded payments</span><strong>${gbp(r.excluded_payments)}</strong></div><div><span>Adjusted income</span><strong>${gbp(r.adjusted_income)}</strong></div><div><span>Less inferred savings</span><strong>${gbp(r.savings)}</strong></div><div class="total"><span>Inferred adjusted spending</span><strong>${gbp(r.adjusted_spending)}</strong></div>${r.date >= "2026-12-01" ? `<p class="muted subtle">Snapshot estimate for accounting cross-check only. <a href="#spending/${esc(r.date.slice(0,7))}">See actual calendar-month spending.</a></p>` : ""}</div></section></div><section class="panel"><h2>Investment returns</h2><p class="muted subtle">Mortgage interest is allocated by closing stocks and P2P balances. Percentage return is a simple comparison with the opening balance, useful as a sanity check rather than a money-weighted performance measure.</p><div class="table-wrap"><table><thead><tr><th>Type</th><th class="num">Balance</th><th class="num">Gross return</th><th class="num">Gross %</th><th class="num">Mortgage cost</th><th class="num">Net return</th></tr></thead><tbody>${Object.entries(
       r.groups,
     )
       .map(
@@ -216,13 +253,13 @@ function history() {
       "Your financial history",
       "Every snapshot, with 30-day-normalised period figures for fair comparison.",
     ) +
-    `<section class="panel"><div class="table-wrap"><table><thead><tr><th>Snapshot</th><th>Status</th><th class="num">Net financial assets</th><th class="num">Days</th><th class="num">Savings / 30d</th><th class="num">Net return / 30d</th><th class="num">Spending / 30d</th></tr></thead><tbody>${[
+    `<section class="panel"><div class="table-wrap"><table><thead><tr><th>Snapshot</th><th>Status</th><th class="num">Net financial assets</th><th class="num">Days</th><th class="num">Savings / 30d</th><th class="num">Net return / 30d</th><th class="num">Historical inferred spending / 30d</th></tr></thead><tbody>${[
       ...state.snapshots,
     ]
       .sort((a, b) => b.date.localeCompare(a.date))
       .map((s) => {
         const r = reports.find((r) => r.id === s.id);
-        return `<tr><td><button class="history-button" ${r ? "data-report" : "data-edit"}="${s.id}">${day(s.date)}</button></td><td>${r ? badge(r) : '<span class="badge">Draft</span>'}</td><td class="num">${r ? gbp(r.net_worth) : "—"}</td><td class="num">${r?.days ?? "—"}</td><td class="num">${r ? gbp(r.savings_30d) : "—"}</td><td class="num">${r ? gbp(r.net_return_30d) : "—"}</td><td class="num">${r ? gbp(r.adjusted_spending_30d) : "—"}</td></tr>`;
+        return `<tr><td><button class="history-button" ${r ? "data-report" : "data-edit"}="${s.id}">${day(s.date)}</button></td><td>${r ? badge(r) : '<span class="badge">Draft</span>'}</td><td class="num">${r ? gbp(r.net_worth) : "—"}</td><td class="num">${r?.days ?? "—"}</td><td class="num">${r ? gbp(r.savings_30d) : "—"}</td><td class="num">${r ? gbp(r.net_return_30d) : "—"}</td><td class="num">${s.date >= "2026-12-01" ? `<a href="#spending/${esc(s.date.slice(0,7))}">Calendar spending</a>` : r ? gbp(r.adjusted_spending_30d) : "—"}</td></tr>`;
       })
       .join("")}</tbody></table></div></section>`
   );
@@ -489,7 +526,9 @@ async function route() {
       .querySelectorAll("nav a")
       .forEach((a) => a.classList.toggle("active", a.hash === "#" + page));
     let html;
-    if (page === "moneyhub") {
+    if (page === "spending") {
+      html = spendingPage(await api("moneyhub/spending" + (parts[1] ? "?" + new URLSearchParams({month:parts[1]}) : "")));
+    } else if (page === "moneyhub") {
       html = await moneyhubPage();
     } else if (page === "edit") {
       editing = clone(state.snapshots.find((s) => s.id === parts[1]));
@@ -500,10 +539,12 @@ async function route() {
       html = r ? detailed(r) : history();
     } else if (page === "settings") {
       html = settings(await api("moneyhub/categories"));
-    } else
-      html = (
-        { overview, checkin, history, accounts }[page] || overview
-      )();
+    } else {
+      if (page === "overview" && today() >= "2026-12-01") {
+        try {spendingSummary=await api("moneyhub/spending");} catch (_) {spendingSummary=null;}
+      }
+      html = ({ overview, checkin, history, accounts }[page] || overview)();
+    }
     $("#view").innerHTML = html;
     colourInputs();
     bindForm();
