@@ -19,6 +19,8 @@ class Fixture(Client):
         if path == PREFIX + 'account/summary':
             return {'id': self.key, 'currency': 'GBP', 'totalValue': 100.5}
         if '/history/transactions' in path:
+            if 'cursor=' not in path and 'time=' in path:
+                raise AssertionError('Initial cash history request must use limit only')
             return {'items': [{'dateTime': '2026-12-08T10:00:00Z', 'reference': 'd', 'currency': 'GBP', 'amount': 50, 'type': 'DEPOSIT'}], 'nextPagePath': None}
         if '/history/orders' in path:
             row = {'fill': {'id': 1, 'type': 'TRADE', 'filledAt': '2026-12-08T10:30:00Z', 'quantity': 1}, 'order': {'side': 'BUY'}}
@@ -59,6 +61,23 @@ class Trading212Tests(unittest.TestCase):
         self.assertFalse(draft['balances']['gia']['confirmed'])
         self.assertEqual(draft['balances']['sipp']['amount'], '')
         self.assertNotIn('secret', str(draft))
+
+    def test_cash_history_initial_request_and_provider_cursor(self):
+        c = Fixture('1', 'secret')
+        calls = []
+        def get(path):
+            calls.append(path)
+            if len(calls) == 1:
+                self.assertEqual(path, PREFIX + 'history/transactions?limit=50')
+                return {'items': [{'dateTime':'2026-12-08T10:00:00Z','reference':'d'}],
+                        'nextPagePath': PREFIX + 'history/transactions?cursor=2&time=2026-12-08T10%3A00%3A00Z'}
+            return {'items': [{'dateTime':'2026-12-01T10:00:00Z','reference':'old'}],
+                    'nextPagePath': None}
+        c.get = get
+        rows = c.history('transactions', datetime(2026,12,7,tzinfo=timezone.utc), NOW,
+                         lambda r:r['dateTime'], lambda r:r['reference'])
+        self.assertEqual([r['reference'] for r in rows], ['d'])
+        self.assertEqual(len(calls), 2)
 
     def test_no_live_balance_for_historical_date(self):
         self.assertEqual(self.importer().fetch(state(), '2026-12-07'), {})
