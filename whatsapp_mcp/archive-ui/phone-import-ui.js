@@ -118,7 +118,7 @@
     const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',sample)),b=>b.toString(16).padStart(2,'0')).join('');
     await sendEncryptedUpload(file,fingerprint);
     el('key').value='';
-    await call('analyze',{method:'POST',headers:{...headers,'X-WhatsApp-Include-New-Chats':el('new-chats').checked?'1':'0','X-WhatsApp-Include-Gaps':el('gaps').checked?'1':'0'},body:JSON.stringify({key})});
+    await call('analyze',{method:'POST',headers:{'X-WhatsApp-Phone-Import':'1','Content-Type':'application/json','X-WhatsApp-Include-New-Chats':el('new-chats').checked?'1':'0','X-WhatsApp-Include-Gaps':el('gaps').checked?'1':'0'},body:JSON.stringify({key})});
     await refresh();
   }));
   el('prepare').addEventListener('click',()=>{if(window.confirm('Approve importing eligible messages at the next app restart?'))action(()=>post('prepare','IMPORT PHONE HISTORY'));});
