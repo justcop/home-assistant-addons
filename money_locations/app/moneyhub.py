@@ -249,6 +249,11 @@ class Moneyhub:
                 'account_count':account_count, 'job':job, 'auth_feedback':self.auth_feedback,
                 'challenge_expires_at':self.client.challenge_until if self.client.login_token else None}
 
+    def clear_auth_job(self):
+        with self.state_lock:
+            if not self.job['running'] and self.job.get('message')=='Reconnect to continue syncing.':
+                self.job={'running':False,'message':'','error':None}
+
     def authenticate(self, data, verify=False):
         if not self.lock.acquire(blocking=False):
             raise LifeStageError('A LifeStage operation is already running.')
@@ -258,6 +263,7 @@ class Moneyhub:
             self.last_login=time.time()
             if verify:
                 result=self.client.verify(data.get('code',''))
+                self.clear_auth_job()
                 self.auth_feedback={'state':'connected','message':'LifeStage verification succeeded.'}
                 return result
             if (self.saved_email and self.saved_password) or data.get('use_saved') is True:
@@ -273,6 +279,7 @@ class Moneyhub:
                 raise LifeStageError('This dataset is linked to another LifeStage login. Use the original login to avoid mixing households.')
             self.client.owner_hash=owner
             result=self.client.login(email,data.get('password',''))
+            self.clear_auth_job()
             if result.get('needs_code'):
                 self.auth_feedback={'state':'challenge','message':'LifeStage requested verification. The provider has not confirmed delivery of a code.'}
             else:
@@ -475,6 +482,7 @@ class Moneyhub:
                 self.job={'running':False,'message':f'Sync complete. {added} new transactions, {len(transactions)-added} refreshed.{removed}{category_warning}','error':None}
         except Reauthenticate as exc:
             self.client.forget()
+            self.auth_feedback={'state':'error','message':'LifeStage session expired. Reconnect to continue syncing.'}
             with self.state_lock:
                 self.job={'running':False,'message':'Reconnect to continue syncing.','error':str(exc)}
         except Exception as exc:
