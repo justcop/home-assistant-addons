@@ -297,6 +297,37 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.hub.transactions()['items'][0]['currency'],'EUR')
         self.assertEqual(len(self.store.export()['moneyhub']['transactions']),2)
 
+    def test_mortgage_payment_import_and_interest(self):
+        state=copy.deepcopy(self.seed)
+        state['accounts'].append({'id':'mortgage','name':'Mortgage','type':'Mortgage','wrapper':'None','active':True})
+        state['mortgage_payment_category']='18'
+        old=new_snapshot(state,(today()-timedelta(days=30)).isoformat())
+        old['status']='final'
+        old['balances']['mortgage']['amount']='-267000'
+        state['snapshots'].append(old)
+        self.client.txns=[
+            dict(self.client.txns[0],uid='payment',categoryId=18,amount=-1500),
+            dict(self.client.txns[0],uid='credit',categoryId=18,amount=1500),
+            dict(self.client.txns[0],uid='other',categoryId=19,amount=-700),
+        ]
+        self.sync(30)
+        draft=new_snapshot(state,today().isoformat())
+        draft['balances']['mortgage']['amount']='-266400'
+        self.hub.prefill_mortgage_interest(state,draft)
+        self.assertEqual(draft['mortgage_interest'],'900.00')
+        self.assertEqual(draft['lifestage_mortgage']['payments'],'1500.00')
+        self.assertEqual(draft['lifestage_mortgage']['count'],1)
+        draft=new_snapshot(state,today().isoformat())
+        self.hub.prefill_mortgage_interest(state,draft)
+        self.assertEqual(draft['mortgage_interest'],'')
+        self.assertEqual(draft['lifestage_mortgage']['payments'],'1500.00')
+        self.client.txns[0]['splits']=[{'amount':1500}]
+        self.sync(30)
+        draft['balances']['mortgage']['amount']='-266400'
+        self.hub.prefill_mortgage_interest(state,draft)
+        self.assertNotIn('payments',draft['lifestage_mortgage'])
+        self.assertEqual(draft['mortgage_interest'],'')
+    
     def test_normal_draft_prefills_cached_mapped_balances(self):
         self.sync()
         self.hub.map_account('source-bank','bank',-1)
