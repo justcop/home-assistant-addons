@@ -1,19 +1,18 @@
-"""Temporary live smoke test of public standard category definitions."""
+"""Regression test for the verified public LifeStage category IDs."""
 import sys
 from pathlib import Path
 import unittest
-import json
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from consumer_categories import public_asset, decode_catalogue
-from category_catalogue import public_reference, records
+from consumer_categories import VERIFIED_ROWS, fetch_catalogue
+
 class PublicCatalogueSmoke(unittest.TestCase):
-    def test_public_catalogue(self):
-        reference=records(public_reference('standard-categories'),'categories')
-        source=public_asset('/1673b1619991db690d87.js')
-        data=decode_catalogue([source],reference)
-        print('VERIFIED_CATALOGUE_JSON='+json.dumps(sorted(data,key=lambda r:int(r['uid'])),separators=(',',':')),flush=True)
-        print('REFERENCE_COVERAGE='+str(len(data))+'/'+str(len(reference)),flush=True)
-        self.assertGreaterEqual(len(data),60)
-        by_id={r['uid']:r for r in data}
+    def test_verified_catalogue_resolves_numeric_ids(self):
+        reference=[{'key':row['key'],'group':'group:'+row['categoryGroup'],'categoryId':'std:example-'+row['uid']} for row in VERIFIED_ROWS]
+        data=fetch_catalogue(reference)
+        self.assertEqual(len(data),64)
+        by_id={row['uid']:row for row in data}
         self.assertEqual(by_id['29']['key'],'paychecks')
         self.assertEqual(by_id['116']['key'],'rental-income')
+        self.assertEqual(by_id['96']['key'],'interest')
+        self.assertEqual(by_id['10']['key'],'groceries')
+        self.assertEqual(by_id['32']['categoryGroup'],'9')
