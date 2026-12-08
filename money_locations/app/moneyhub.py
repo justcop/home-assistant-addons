@@ -553,6 +553,55 @@ class Moneyhub:
             details['warnings'].append(f'{skipped} ambiguous, duplicate-linked or split credit(s) require manual review.')
         details['warnings'].append('Review suggested income and add any missing receipts. An unmatched source remains blank, not zero.')
 
+    def prefill_mortgage_interest(self, state, snapshot):
+        """Total explicitly mapped outgoing payments, not transfers into the mortgage."""
+        from model import previous_snapshot, mortgage_interest_from_payments
+        category=state.get('mortgage_payment_category')
+        previous=previous_snapshot(state,snapshot)
+        if not category or not previous:
+            return
+        first=(date.fromisoformat(previous['date'])+timedelta(days=1)).isoformat()
+        last=snapshot['date']
+        details={'category_id':category,'period_start':first,'period_end':last,
+                 'count':0,'warnings':[],'auto':True}
+        snapshot['lifestage_mortgage']=details
+        with closing(self.connect()) as con:
+            con.execute('BEGIN')
+            meta={r[0]:json.loads(r[1]) for r in con.execute('SELECT key,body FROM mh_meta')}
+            coverage=meta.get('last_range') or {}
+            if (not coverage.get('start') or not coverage.get('end')
+                    or coverage['start']>first or coverage['end']<last
+                    or not meta.get('last_sync') or meta['last_sync'][:10]<last):
+                details['warnings'].append('Sync LifeStage through the snapshot date before calculating mortgage interest.')
+                return
+            rows=con.execute('SELECT t.body,a.body FROM mh_transactions t JOIN mh_accounts a ON t.account_uid=a.uid WHERE t.day BETWEEN ? AND ?', (first,last)).fetchall()
+        payments=Decimal(0)
+        ambiguous=0
+        for tx_body,account_body in rows:
+            tx=json.loads(tx_body)
+            account=json.loads(account_body)
+            raw=tx.get('raw',{})
+            if str(raw.get('categoryId',''))!=category or tx.get('deleted'):
+                continue
+            if account.get('type')!='cash' or Decimal(tx['amount'])>=0:
+                continue
+            if (tx.get('currency')!='GBP' or tx.get('status','').lower()!='posted'
+                    or raw.get('splits') or raw.get('duplicatesUids')):
+                ambiguous+=1
+                continue
+            payments-=Decimal(tx['amount'])
+            details['count']+=1
+        if ambiguous:
+            details['warnings'].append('Some mortgage payments are pending, split, duplicated or non-GBP. Review manually.')
+            return
+        if not details['count']:
+            details['warnings'].append('No matching posted mortgage payments found. Check the category or enter payments manually.')
+            return
+        details['payments']=format(payments,'.2f')
+        result=mortgage_interest_from_payments(state,snapshot,payments)
+        if result is not None and snapshot.get('mortgage_interest') in (None,''):
+            snapshot['mortgage_interest']=format(result,'.2f')
+
     def prefill_balances(self, snapshot):
         """Use cached current-day mapped balances, never future data for past dates."""
         if snapshot['date'] != today().isoformat():
