@@ -309,6 +309,9 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/moneyhub/accounts':
                 self.reply(200,self.server.moneyhub.accounts())
                 return
+            if path=='/api/moneyhub/categories':
+                self.reply(200,self.server.moneyhub.categories())
+                return
             if path=='/api/moneyhub/transactions':
                 query=parse_qs(urlsplit(self.path).query)
                 self.reply(200,self.server.moneyhub.transactions(query.get('q',[''])[0],query.get('account',[''])[0],query.get('offset',[0])[0]))
