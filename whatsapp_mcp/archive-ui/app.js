@@ -1,8 +1,11 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const state = { chats: [], chatCursor: null, chatQuery: '', chatType: 'direct', chatGeneration: 0, activeChat: null,
+  chatLoading: false, chatLoadError: false,
   messages: [], messageCursor: null, messageBefore: null, messageGeneration: 0,
-  searchCursor: null, searchTerm: '', searchGeneration: 0, view: 'empty' };
+  messageLoading: false, messageLoadError: false,
+  searchCursor: null, searchTerm: '', searchGeneration: 0,
+  searchLoading: false, searchLoadError: false, view: 'empty' };
 const chatById = new Map();
 function el(tag, cls, value) {
   const node = document.createElement(tag);
@@ -53,47 +56,74 @@ function setChatType(type) {
   }
   loadChats(true);
 }
+function nearEdge(scroller, edge) {
+  if (!scroller || scroller.clientHeight <= 0) return false;
+  return edge === 'top'
+    ? scroller.scrollTop <= 240
+    : scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 240;
+}
+function maybeLoadMoreChats() {
+  if (!state.chatLoading && !state.chatLoadError && state.chatCursor &&
+      nearEdge($('chat-list'),'bottom')) void loadChats(false);
+}
 async function loadChats(reset = false) {
+  if (!reset && (state.chatLoading || !state.chatCursor)) return;
   const query = $('chat-filter').value.trim();
-  // Browsing is strictly per tab; searching names can span both types.
   const groupFilter = query ? null : state.chatType === 'groups';
   if (reset) {
     state.chatCursor = null;
     state.chats = [];
     state.chatQuery = query;
     state.chatGeneration++;
+    state.chatLoadError = false;
   }
   const generation = state.chatGeneration;
   const expected = state.chatQuery;
   const cursor = state.chatCursor;
   const list = $('chat-list');
   if (reset) list.replaceChildren(el('p','placeholder','Loading conversations…'));
+  state.chatLoading = true;
   try {
-    const page = await get('api/chats', {
-      query: expected, isGroup: groupFilter, limit: 80, cursor
-    });
+    const page = await get('api/chats', { query: expected, isGroup: groupFilter, limit: 80, cursor });
     if (generation !== state.chatGeneration || expected !== state.chatQuery) return;
     const known = new Set(state.chats.map(c => c.id));
-    state.chats.push(...page.items.filter(c => !known.has(c.id)));
-    for (const c of page.items) chatById.set(c.id, c);
+    const added = page.items.filter(c => !known.has(c.id));
+    state.chats.push(...added);
+    for (const c of page.items) chatById.set(c.id,c);
     state.chatCursor = page.nextCursor;
-    renderChats();
+    renderChats({ append: !reset, added });
   } catch (err) {
-    if (generation === state.chatGeneration)
-      list.replaceChildren(el('p','placeholder',err.message));
+    if (generation === state.chatGeneration) {
+      state.chatLoadError = true;
+      if (reset) list.replaceChildren(el('p','placeholder',err.message));
+      else list.append(el('p','placeholder',err.message + ' · Use Load more conversations to retry.'));
+    }
+  } finally {
+    if (generation === state.chatGeneration) {
+      state.chatLoading = false;
+      requestAnimationFrame(maybeLoadMoreChats);
+    }
   }
 }
-function renderChats() {
+function renderChats({ append = false, added = [] } = {}) {
   const list = $('chat-list');
-  list.replaceChildren();
-  if (!state.chats.length) list.append(el('p','placeholder', 'No ' + (state.chatQuery ? 'matching' : state.chatType === 'groups' ? 'group' : 'direct') + ' conversations found.'));
-  for (const chat of state.chats) {
+  const top = list.scrollTop;
+  if (append) {
+    // Keep already loaded DOM nodes and their scrollbar position.
+    for (const child of [...list.children]) if (child.classList.contains('older')) child.remove();
+  } else list.replaceChildren();
+  if (!state.chats.length)
+    list.append(el('p','placeholder', 'No ' + (state.chatQuery ? 'matching' : state.chatType === 'groups' ? 'group' : 'direct') + ' conversations found.'));
+  for (const chat of append ? added : state.chats) {
     const btn = el('button', 'chat-row' + (state.activeChat?.id === chat.id ? ' active' : ''));
     btn.type = 'button';
     btn.setAttribute('role','listitem');
     const avatar = el('span','avatar',chat.isGroup ? '👥' : chatName(chat).slice(0,1).toUpperCase());
     const middle = el('span','chat-meta');
-    middle.append(el('span','chat-name',chatName(chat)),el('br'),el('span','chat-detail',chat.isGroup ? 'Group conversation' : 'Direct message'));
+    const detail=chat.id?.endsWith('@broadcast') ? 'Broadcast list' :
+      chat.isGroup ? 'Group conversation' :
+      chat.id?.endsWith('@lid') && chat.name === 'Unknown contact' ? 'Contact number not linked' : 'Direct message';
+    middle.append(el('span','chat-name',chatName(chat)),el('br'),el('span','chat-detail',detail));
     const right = el('span','chat-date');
     right.append(el('span','',shortDate(chat.lastMessageTs)));
     if (chat.unreadCount) right.append(el('br'),el('span','unread',chat.unreadCount));
@@ -103,9 +133,10 @@ function renderChats() {
   }
   if (state.chatCursor) {
     const more = el('button','older','Load more conversations');
-    more.addEventListener('click',()=>loadChats(false));
+    more.addEventListener('click',()=>{state.chatLoadError=false;void loadChats(false);});
     list.append(more);
   }
+  if (!append) list.scrollTop = top;
 }
 function mediaLabel(m) {
   // A captioned image/video/document is still an attachment even when the
@@ -124,39 +155,56 @@ function messageBody(m) {
   if (m.kind && m.kind !== 'text') return '[' + m.kind + ']';
   return '(No text)';
 }
-function renderMessages({ preserveTop = false } = {}) {
+function maybeLoadMoreMessages() {
+  if (state.view === 'messages' && !state.messageLoading && !state.messageLoadError &&
+      state.activeChat && state.messageCursor && nearEdge($('messages-view'),'top'))
+    void loadMessages(true);
+}
+function renderMessages({ preserveTop = false, batch = [] } = {}) {
   const scroller = $('messages-view');
   const previousHeight = scroller.scrollHeight, previousTop = scroller.scrollTop;
   const container = $('messages');
-  container.replaceChildren();
-  let lastDay = null;
-  for (const msg of [...state.messages].sort((a,b)=>Number(a.ts)-Number(b.ts))) {
-    const day = stamp(msg.ts, { year: 'numeric', month: 'long', day: 'numeric' });
-    if (day && day !== lastDay) { container.append(el('div','date-divider',day)); lastDay = day; }
-    const row = el('div','message-row' + (msg.fromMe ? ' mine' : ''));
-    row.id = 'message-' + String(msg.id).replace(/[^a-zA-Z0-9_-]/g,'_');
-    const bubble = el('div','bubble');
-    if (!msg.fromMe && state.activeChat?.isGroup) bubble.append(el('span','sender',msg.sender?.name || msg.sender?.id || 'Unknown sender'));
+  const incoming = [...batch].sort((a,b)=>Number(a.ts)-Number(b.ts));
+  const dateOpts={ year: 'numeric', month: 'long', day: 'numeric' };
+  const newestIncomingDay=incoming.length?stamp(incoming[incoming.length-1].ts,dateOpts):null;
+  // Each page is added incrementally; older pages are prepended while the
+  // viewport remains anchored. Avoid rebuilding all message bubbles on scroll.
+  if (!preserveTop) container.replaceChildren();
+  else if (newestIncomingDay && container.firstElementChild?.classList.contains('date-divider') &&
+      container.firstElementChild.textContent === newestIncomingDay)
+    container.firstElementChild.remove();
+  const fragment=document.createDocumentFragment();
+  let lastDay=null;
+  for (const msg of incoming) {
+    const day=stamp(msg.ts,dateOpts);
+    if (day && day !== lastDay) { fragment.append(el('div','date-divider',day)); lastDay=day; }
+    const row=el('div','message-row' + (msg.fromMe ? ' mine' : ''));
+    row.id='message-' + String(msg.id).replace(/[^a-zA-Z0-9_-]/g,'_');
+    const bubble=el('div','bubble');
+    if (!msg.fromMe && state.activeChat?.isGroup)
+      bubble.append(el('span','sender',msg.sender?.name || msg.sender?.id || 'Unknown sender'));
     bubble.append(el('span','body',messageBody(msg)));
     if (msg.media) {
-      const a = el('a','attachment','Download attachment (' + (msg.media.type || msg.kind || 'media') + ')');
-      a.href = 'api/media?' + new URLSearchParams({chat:msg.chat,id:msg.id}).toString();
-      a.rel = 'noopener noreferrer';
-      a.download = 'whatsapp-attachment';
+      const a=el('a','attachment','Download attachment (' + (msg.media.type || msg.kind || 'media') + ')');
+      a.href='api/media?' + new URLSearchParams({chat:msg.chat,id:msg.id}).toString();
+      a.rel='noopener noreferrer';
+      a.download='whatsapp-attachment';
       bubble.append(a);
     }
-    const meta = el('div','meta');
+    const meta=el('div','meta');
     if (msg.edited) meta.append(el('span','', 'Edited'));
     if (msg.reactionCount) meta.append(el('span','','♥ ' + msg.reactionCount));
     meta.append(el('span','',stamp(msg.ts,{hour:'2-digit',minute:'2-digit'})));
-    bubble.append(meta);
-    row.append(bubble);container.append(row);
+    bubble.append(meta);row.append(bubble);fragment.append(row);
   }
+  if (preserveTop) container.prepend(fragment);
+  else container.append(fragment);
   $('older').classList.toggle('hidden', !state.messageCursor);
-  $('message-status').textContent = state.messages.length ? state.messages.length + ' messages loaded' : 'No messages in the selected range';
+  $('message-status').textContent = state.messages.length ? state.messages.length + ' messages loaded · scroll up for older history' : 'No messages in the selected range';
   requestAnimationFrame(()=>{
-    if (preserveTop) scroller.scrollTop = scroller.scrollHeight - previousHeight + previousTop;
-    else scroller.scrollTop = scroller.scrollHeight;
+    if (preserveTop) scroller.scrollTop=previousTop+scroller.scrollHeight-previousHeight;
+    else scroller.scrollTop=scroller.scrollHeight;
+    maybeLoadMoreMessages();
   });
 }
 async function openChat(chat, nearTs = null) {
@@ -170,6 +218,8 @@ async function openChat(chat, nearTs = null) {
   state.activeChat = chat;
   state.messages = [];
   state.messageCursor = null;
+  state.messageLoading = false;
+  state.messageLoadError = false;
   state.messageBefore = nearTs === null ? null : Number(nearTs)+60;
   const current = ++state.messageGeneration;
   setHeading(chatName(chat),chat.isGroup ? 'Group conversation · read-only history' : 'Private conversation · read-only history');
@@ -181,20 +231,32 @@ async function openChat(chat, nearTs = null) {
   await loadMessages(false,current);
 }
 async function loadMessages(appendOlder = true, generation = state.messageGeneration) {
-  if (!state.activeChat) return;
+  if (!state.activeChat || (appendOlder && (state.messageLoading || !state.messageCursor))) return;
   const chat = state.activeChat;
-  const btn = $('older'); btn.disabled = true;
+  const btn = $('older');
+  btn.disabled = true;
+  state.messageLoading = true;
   try {
-    const page = await get('api/messages', { chat: chat.id, limit: 100,
-      cursor: state.messageCursor, before: state.messageBefore });
+    const page = await get('api/messages',{chat: chat.id,limit: 100,
+      cursor: state.messageCursor,before: state.messageBefore});
     if (generation !== state.messageGeneration) return;
-    const known = new Set(state.messages.map(m=>m.id));
-    state.messages.push(...page.items.filter(m=>!known.has(m.id)));
-    state.messageCursor = page.nextCursor;
-    renderMessages({preserveTop: appendOlder});
-  } catch (err) {
-    if(generation === state.messageGeneration) $('message-status').textContent = err.message;
-  } finally { btn.disabled = false; }
+    const known=new Set(state.messages.map(m=>m.id));
+    const added=page.items.filter(m=>!known.has(m.id));
+    state.messages.push(...added);
+    state.messageCursor=page.nextCursor;
+    renderMessages({preserveTop:appendOlder,batch:added});
+  } catch(err) {
+    if (generation === state.messageGeneration) {
+      state.messageLoadError=true;
+      $('message-status').textContent=err.message+' · Use Load older messages to retry.';
+    }
+  } finally {
+    if (generation === state.messageGeneration) {
+      state.messageLoading=false;
+      btn.disabled=false;
+      requestAnimationFrame(maybeLoadMoreMessages);
+    }
+  }
 }
 function showSearch() {
   state.searchGeneration++;
@@ -219,41 +281,61 @@ function searchHitNode(hit) {
   btn.addEventListener('click',()=>openChat(chat,hit.ts));
   return btn;
 }
+function maybeLoadMoreSearch() {
+  if (state.view === 'search' && state.searchFilters && state.searchCursor &&
+      !state.searchLoading && !state.searchLoadError && nearEdge($('search-view'),'bottom'))
+    void searchMessages(false);
+}
 async function searchMessages(reset=true) {
-  if(reset) {
+  if (!reset && (state.searchLoading || !state.searchCursor)) return;
+  if (reset) {
     const query=$('message-search').value.trim();
     const afterDate=$('message-search-after').value;
     const beforeDate=$('message-search-before').value;
-    if(!query && !afterDate && !beforeDate){
+    if (!query && !afterDate && !beforeDate) {
       $('search-summary').textContent='Enter a search term or at least one date.';
       return;
     }
     const after=afterDate ? Date.parse(afterDate+'T00:00:00Z')/1000 : null;
     const before=beforeDate ? Date.parse(beforeDate+'T23:59:59Z')/1000 : null;
-    if((after!==null && !Number.isFinite(after))||(before!==null && !Number.isFinite(before))||
-       (after!==null && before!==null && after>before)){
+    if ((after!==null && !Number.isFinite(after))||(before!==null && !Number.isFinite(before))||
+        (after!==null && before!==null && after>before)) {
       $('search-summary').textContent='Invalid date range: the start must not be after the end.';
       return;
     }
     state.searchFilters={q:query,scope:$('message-search-scope').value,after,before,limit:60};
     state.searchTerm=query;
     state.searchCursor=null;
+    state.searchLoadError=false;
     $('search-results').replaceChildren();
+    $('search-view').scrollTop=0;
   }
-  if(!state.searchFilters)return;
-  const gen = ++state.searchGeneration;
-  $('search-summary').textContent = 'Searching…';
+  if (!state.searchFilters) return;
+  const gen=++state.searchGeneration;
+  state.searchLoading=true;
+  $('search-summary').textContent='Searching…';
   $('more-results').classList.add('hidden');
   try {
-    const page = await get('api/archive/filter',{...state.searchFilters,cursor:state.searchCursor});
-    if(gen!==state.searchGeneration) return;
-    const list = $('search-results');
-    for(const hit of page.items) list.append(searchHitNode(hit));
+    const page=await get('api/archive/filter',{...state.searchFilters,cursor:state.searchCursor});
+    if (gen!==state.searchGeneration) return;
+    const list=$('search-results');
+    for (const hit of page.items) list.append(searchHitNode(hit));
     state.searchCursor=page.nextCursor;
     $('more-results').classList.toggle('hidden',!page.nextCursor);
-    $('search-summary').textContent= list.childElementCount ? list.childElementCount+' results shown'+(page.nextCursor?' · more available':'') : 'No matching messages found';
+    $('search-summary').textContent=list.childElementCount ?
+      list.childElementCount+' results shown'+(page.nextCursor?' · scroll down for more':'') :
+      'No matching messages found';
   } catch(err) {
-    if(gen===state.searchGeneration) $('search-summary').textContent=err.message;
+    if (gen===state.searchGeneration) {
+      state.searchLoadError=true;
+      $('more-results').classList.toggle('hidden',!state.searchCursor);
+      $('search-summary').textContent=err.message+' · Use More results to retry.';
+    }
+  } finally {
+    if (gen===state.searchGeneration) {
+      state.searchLoading=false;
+      requestAnimationFrame(maybeLoadMoreSearch);
+    }
   }
 }
 
@@ -525,8 +607,13 @@ $('chat-filter').addEventListener('input',()=>{
 });
 $('all-search').addEventListener('click',showSearch);
 $('message-search-form').addEventListener('submit',e=>{e.preventDefault();searchMessages(true);});
-$('more-results').addEventListener('click',()=>searchMessages(false));
-$('older').addEventListener('click',()=>loadMessages(true));
+$('more-results').addEventListener('click',()=>{state.searchLoadError=false;searchMessages(false);});
+$('older').addEventListener('click',()=>{state.messageLoadError=false;loadMessages(true);});
+// Continuous, paginated scrolling; manual buttons remain keyboard-accessible
+// fallbacks if the user prefers not to scroll or a request fails.
+$('chat-list').addEventListener('scroll',maybeLoadMoreChats,{passive:true});
+$('messages-view').addEventListener('scroll',maybeLoadMoreMessages,{passive:true});
+$('search-view').addEventListener('scroll',maybeLoadMoreSearch,{passive:true});
 $('show-chats').addEventListener('click',()=>$('shell').classList.remove('chat-open'));
 // Private Home Assistant ingress-only pairing. Never expose codes through the
 // public Cloudflare gateway or persist them in browser storage.

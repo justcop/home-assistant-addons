@@ -37,7 +37,17 @@ export function normalisePhone(value) {
 }
 export function isHumanName(value) {
   const text = normalize(value);
-  return !!text && !/^\+?[0-9 ()-]{7,}$/.test(text) && !/^\d+@(?:lid|s\.whatsapp\.net)$/.test(text);
+  if (!text || /^(?:unknown contact|unknown sender|unknown conversation|unnamed chat|unnamed group)$/i.test(text))
+    return false;
+  return !/^\+?[0-9 ()-]{7,}$/.test(text) &&
+    !/^[a-z0-9_.:-]+@(?:lid|s\.whatsapp\.net|broadcast|newsletter|g\.us)$/i.test(text);
+}
+function lidKey(value) {
+  const text=String(value??'').replace(/@lid$/,'').split(':')[0];
+  return /^\d+$/.test(text) ? text : null;
+}
+function preferredContactName(contact) {
+  return [contact?.name,contact?.notify].find(isHumanName)||null;
 }
 function page(items, offset, limit) {
   return { items: items.slice(offset,offset+limit), nextCursor:offset+limit<items.length?String(offset+limit):null };
@@ -80,21 +90,43 @@ export class ArchiveData {
   close() { this.db.close(); }
   refreshContacts() {
     const all=this.db.prepare('SELECT id, phone_number, lid, name, notify FROM contacts').all();
-    this.contacts=new Map(all.map(x=>[x.id,x]));
+    this.contacts=new Map(all.map(c=>[c.id,c]));
     this.lidContacts=new Map();
-    for(const c of all) if(c.lid) this.lidContacts.set(String(c.lid),c);
+    this.phoneContacts=new Map();
+    // Build only corroborated links already stored by WhatsApp: a LID is not
+    // a phone number, and must never be guessed from message text or ordering.
+    for (const c of all) {
+      const lid=lidKey(c.lid)||(c.id?.endsWith('@lid')?lidKey(c.id):null);
+      if (lid && (!this.lidContacts.has(lid) ||
+          (!preferredContactName(this.lidContacts.get(lid)) && preferredContactName(c))))
+        this.lidContacts.set(lid,c);
+      const phone=normalisePhone(c.phone_number||numberFromJid(c.id));
+      if (phone && (!this.phoneContacts.has(phone) ||
+          (!preferredContactName(this.phoneContacts.get(phone)) && preferredContactName(c))))
+        this.phoneContacts.set(phone,c);
+    }
   }
   contactFor(id) {
-    return this.contacts.get(id) || (id?.endsWith('@lid')?this.lidContacts.get(id.split('@')[0]):null);
+    const direct=this.contacts.get(id);
+    const linkedLid=id?.endsWith('@lid')?this.lidContacts.get(lidKey(id)):null;
+    const phone=normalisePhone(numberFromJid(id));
+    const linkedPhone=phone?this.phoneContacts.get(phone):null;
+    // A placeholder contact shell must not obscure a named linked contact.
+    return [direct,linkedLid,linkedPhone].find(preferredContactName) ||
+      direct || linkedLid || linkedPhone || null;
   }
   displayName(id, currentName = null, isGroup = false) {
-    if(isGroup) return isHumanName(currentName)?currentName:'Unnamed group';
+    if (isGroup) return isHumanName(currentName)?currentName:'Unnamed group';
+    if (id?.endsWith('@broadcast')) {
+      if(isHumanName(currentName))return currentName.trim();
+      return id==='status@broadcast'?'WhatsApp status updates':'Broadcast list';
+    }
+    if (id?.endsWith('@newsletter'))return isHumanName(currentName)?currentName.trim():'WhatsApp channel';
     const contact=this.contactFor(id);
     const phone=normalisePhone(numberFromJid(id)||contact?.phone_number||numberFromJid(contact?.id));
-    for(const n of [contact?.name, currentName, contact?.notify])
+    for(const n of [contact?.name,currentName,contact?.notify])
       if (isHumanName(n)) return n.trim();
     if(phone) return '+'+phone;
-    if(isHumanName(currentName)) return currentName;
     return 'Unknown contact';
   }
   listChats(searchParams) {
