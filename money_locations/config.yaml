@@ -1,5 +1,5 @@
 name: Money Locations
-version: 0.5.6
+version: 0.5.7
 slug: money_locations
 description: Net financial assets, inferred savings and investment returns from flexible
   snapshots.
@@ -33,6 +33,12 @@ options:
   cloudflare_owner_email: ''
   lifestage_email: ''
   lifestage_password: ''
+  trading212_gia_key: ''
+  trading212_gia_secret: ''
+  trading212_gia_account: ''
+  trading212_isa_key: ''
+  trading212_isa_secret: ''
+  trading212_isa_account: ''
 schema:
   web_password: password?
   cloudflare_team_domain: str?
@@ -40,4 +46,10 @@ schema:
   cloudflare_owner_email: str?
   lifestage_email: str?
   lifestage_password: password?
+  trading212_gia_key: password?
+  trading212_gia_secret: password?
+  trading212_gia_account: str?
+  trading212_isa_key: password?
+  trading212_isa_secret: password?
+  trading212_isa_account: str?
 image: ghcr.io/justcop/money-locations-{arch}
