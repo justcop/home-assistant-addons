@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from server import Store, apply_action
 from lifestage import LifeStageClient, LifeStageError, Reauthenticate, derive_intermediate_secret, NoRedirects, login_error
-from moneyhub import Moneyhub, today, account_record, calendar_spending
+from moneyhub import Moneyhub, today, account_record, calendar_spending, annual_summary
 from model import blank_state, problems, new_snapshot
 import category_catalogue
 
@@ -126,6 +126,50 @@ class CalendarSpendingTests(unittest.TestCase):
         self.assertFalse(d['months'][0]['range_covered'])
         self.assertIsNone(d['annualised'])
         self.assertIsNone(self.report([])['months'][0]['total'])
+
+
+class AnnualOverviewTests(unittest.TestCase):
+    def test_boundary_allocation_partial_history_and_live_months(self):
+        reports=[
+            {'date':'2024-12-29','previous_date':None,'savings':None,'net_return':None},
+            {'date':'2025-01-02','previous_date':'2024-12-29','savings':400,'net_return':-80,'legacy':True},
+            {'date':'2025-12-30','previous_date':'2025-01-02','savings':1000,'net_return':100},
+            {'date':'2026-01-03','previous_date':'2025-12-30','savings':400,'net_return':80},
+            {'date':'2026-11-27','previous_date':'2026-01-03','savings':2000,'net_return':300},
+        ]
+        spending={'months':[{'month':'2026-12','start':'2026-12-01','end':'2026-12-31','current':True,'range_covered':True,'complete':False,'review':{},'income':1000,'total':200}],
+                  'coverage':{'end':'2026-12-08'}}
+        result=annual_summary(reports,spending,date(2026,12,8))
+        y26,y25,y24=result['years']
+        self.assertEqual((y24['savings'],y24['net_return']),(200,-40))
+        self.assertEqual((y25['savings'],y25['net_return']),(1300,80))
+        self.assertTrue(y25['snapshot_full_year'])
+        self.assertTrue(y25['estimated_boundary'])
+        self.assertIsNone(y25['income'])
+        self.assertIsNone(y25['spending'])
+        self.assertEqual((y26['savings'],y26['net_return']),(2300,360))
+        self.assertEqual((y26['income'],y26['spending']),(1000,200))
+        self.assertEqual(y26['snapshot_end'],'2026-11-27')
+        self.assertEqual(y26['transaction_start'],'2026-12-01')
+        self.assertEqual(y26['transaction_end'],'2026-12-08')
+
+    def test_calendar_income_uses_mapped_posted_receipts_only(self):
+        meta={'category_catalogue':{'standard':[{'id':'29','name':'Paychecks','group_id':'9','custom':False},{'id':'32','name':'Other income','group_id':'9','custom':False}], 'groups':{'9':'Income'}},
+              'last_range':{'start':'2026-12-01','end':'2026-12-08'},'last_sync':'2026-12-08T12:00:00+00:00'}
+        state={'income_category_rules':{'Salary':{'category_ids':['29'],'description':'nhs'}}}
+        rows=[]
+        for uid,category,amount,status,desc,kind in [
+            ('a','29','1000','posted','NHS payroll','cash'),
+            ('b','29','200','pending','NHS payroll','cash'),
+            ('c','29','50','posted','Other payer','cash'),
+            ('d','32','300','posted','Other income','cash'),
+            ('e','29','-30','posted','NHS payroll','cash'),
+            ('f','29','40','posted','NHS payroll','card')]:
+            rows.append(({'uid':uid,'date':'2026-12-08','status':status,'amount':amount,'currency':'GBP','category':category,'raw':{'description':desc}},'Fixture',kind))
+        m=calendar_spending(rows,meta,state,date(2026,12,1),date(2026,12,8),date(2026,12,1),2)['months'][0]
+        self.assertEqual(m['income'],1000)
+        self.assertEqual(m['income_count'],1)
+        self.assertEqual(m['income_review'],1)
 
 
 class ImportTests(unittest.TestCase):
