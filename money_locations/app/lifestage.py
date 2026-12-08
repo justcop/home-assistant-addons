@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import time
@@ -60,6 +61,30 @@ def derive_intermediate_secret(email: str, password: str, *, issued_at: int | No
 
 class LifeStageError(ValueError):
     pass
+
+
+def login_error(payload, status=None):
+    """Translate known provider errors; never return raw auth responses."""
+    if not isinstance(payload, dict):
+        return None
+    fields=[]
+    for obj in (payload,payload.get('data'),payload.get('error')):
+        if isinstance(obj,dict):
+            fields.extend(str(obj.get(k,''))[:500] for k in ('code','message','error','error_description'))
+        elif isinstance(obj,str):
+            fields.append(obj[:500])
+    message=' '.join(fields).lower()
+    if re.search(r'account.*locked',message):
+        return 'LifeStage reports that the account is locked. Use its official sign-in or contact support.'
+    if 'login_disabled' in message:
+        return 'LifeStage reports that login is disabled. Contact LifeStage support.'
+    if 'toomanyrequestserror' in message or status==429:
+        return 'LifeStage is limiting verification or login attempts. Wait before requesting another code.'
+    if 'token_expired' in message:
+        return 'LifeStage reports that the sign-in request expired. Start a new login.'
+    if 'invalid_request' in message:
+        return 'LifeStage rejected the sign-in or verification request. Check the details and use its official sign-in if this persists.'
+    return None
 
 
 class Reauthenticate(LifeStageError):
@@ -147,10 +172,27 @@ class LifeStageClient:
                 result = json.loads(raw, parse_float=str)
                 if not isinstance(result, dict) and not (path == '/apiV2/customCategories' and isinstance(result, list)):
                     raise LifeStageError('LifeStage returned an unexpected response format.')
+                if path=='/login':
+                    diagnostic=login_error(result)
+                    if diagnostic:
+                        raise LifeStageError(diagnostic)
+                    if result.get('success') is False or result.get('error'):
+                        raise LifeStageError('LifeStage reported an authentication error without a recognised error code.')
                 return result
         except error.HTTPError as exc:
             code = exc.code
-            exc.close()
+            diagnostic=None
+            try:
+                if path=='/login':
+                    diagnostic=login_error(json.loads(exc.read(16384)),code)
+            except (ValueError, OSError, UnicodeError):
+                pass
+            finally:
+                exc.close()
+            if diagnostic:
+                raise LifeStageError(diagnostic) from None
+            if path=='/login':
+                raise LifeStageError(f'LifeStage authentication request failed (HTTP {code}).') from None
             if code in (401, 403):
                 raise Reauthenticate('LifeStage rejected the login or the session expired. Please reconnect.') from None
             if code == 429:
