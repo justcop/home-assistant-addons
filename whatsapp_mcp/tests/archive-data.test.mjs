@@ -16,7 +16,7 @@ test('phone numbers are normalised without inventing contact names',()=>{
   assert.equal(isHumanName('Unknown contact'),false);
   assert.equal(isHumanName('1234567890@broadcast'),false);
 });
-function fixture(t) {
+function fixture(t, extraSQL = '') {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'archive-test-'));
   const db=new DatabaseSync(path.join(dir,'whatsapp.db'));
   db.exec(`
@@ -37,6 +37,7 @@ function fixture(t) {
       ('old@g.us','sys3','447700900123@s.whatsapp.net',520,1,'other',''),
       ('447700900123@s.whatsapp.net','active','447700900123@s.whatsapp.net',400,0,'text','Hello world');
   `);
+  if (extraSQL) db.exec(extraSQL);
   db.close();
   const store=new ArchiveData(dir);
   t.after(()=>{store.close();fs.rmSync(dir,{recursive:true,force:true});});
@@ -95,8 +96,7 @@ test('broadcast-list identifiers are not mislabelled as people', t=>{
   assert.equal(store.displayName('1234567890@broadcast','Unknown contact'),'Broadcast list');
 });
 test('a contact shell is resolved through a stored LID mapping without inventing a phone number',t=>{
-  const store=fixture(t);
-  store.db.exec(`
+  const store=fixture(t,`
     INSERT INTO chats VALUES('123456789012@lid',NULL,0,0,0,NULL,NULL);
     INSERT INTO contacts VALUES('123456789012@lid',NULL,NULL,'Unknown contact',NULL);
     INSERT INTO contacts VALUES('447700900555@s.whatsapp.net','447700900555','123456789012@lid','Jane Linked',NULL);
