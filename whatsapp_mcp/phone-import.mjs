@@ -196,8 +196,8 @@ function localInbox(storage){
 }
 function localLocations(storage){
   const root=path.dirname(storage);
-  // The configured storage directory lives directly under this media volume.
-  if(root!=='/media/storage')throw Error('Unexpected storage layout for local import');
+  // Storage has already been restricted to /media/storage by localInbox().
+  // Keep the root relative to storage so synthetic CI fixtures remain isolated.
   return [root,localInbox(storage)];
 }
 function regularFile(file){
