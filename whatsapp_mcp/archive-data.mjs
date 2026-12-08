@@ -96,7 +96,7 @@ export class ArchiveData {
     // Build only corroborated links already stored by WhatsApp: a LID is not
     // a phone number, and must never be guessed from message text or ordering.
     for (const c of all) {
-      const lid=lidKey(c.lid);
+      const lid=lidKey(c.lid)||(c.id?.endsWith('@lid')?lidKey(c.id):null);
       if (lid && (!this.lidContacts.has(lid) ||
           (!preferredContactName(this.lidContacts.get(lid)) && preferredContactName(c))))
         this.lidContacts.set(lid,c);
