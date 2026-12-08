@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { mergeStatus, scheduleMerge, finaliseMerge } from './archive-merge.mjs';
 import { phoneImportStatus, localPhoneImportStatus, phoneImportPending, phoneImportOwnsRollback, beginPhoneUpload, appendPhoneChunk, startPhoneAnalysis, startLocalPhoneAnalysis, readImportBody, preparePhoneImport, cancelPhoneImport, finalisePhoneImport } from './phone-import.mjs';
-import { historyRecoveryStatus, setHistoryRecovery } from './history-recovery.mjs';
 
 const UI_DIR = fileURLToPath(new URL('./archive-ui/', import.meta.url));
 const API_HOST = '127.0.0.1';
@@ -22,7 +21,6 @@ const assets = Object.freeze({
   '/phone-import-ui.js': ['phone-import-ui.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
-  '/history-recovery-ui.js': ['history-recovery-ui.js', 'text/javascript; charset=utf-8'],
   '/pairing-state-ui.js': ['pairing-state-ui.js', 'text/javascript; charset=utf-8']
 });
 const csp = "default-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'";
@@ -72,10 +70,8 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
     const isPairing = url.pathname.startsWith('/api/pairing/');
     const isPhoneImport = url.pathname.startsWith('/api/phone-import/');
     const isBackup = url.pathname.startsWith('/api/backup/');
-    const isBackfillAction = url.pathname === '/api/archive/backfill/recheck';
     const isMergeAction = url.pathname === '/api/archive/merge';
-    const isRecoveryAction = url.pathname === '/api/archive/recovery';
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'POST' && (isPhoneImport || isBackup || isBackfillAction || isPairing || isMergeAction || isRecoveryAction)))
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'POST' && (isPhoneImport || isBackup || isPairing || isMergeAction)))
       return send(res, 405, 'Read-only archive');
     try {
       if (isPhoneImport) {
@@ -107,21 +103,6 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
             default:return send(res,404,'Unknown import action');
           }
         } catch {return reply(409,{error:'Phone import failed or cannot proceed. Check file/key, supported schema, free space, overlapping history, or pending merge. The live archive has not been changed by this request.'});}
-      }
-      if (isRecoveryAction) {
-        if(req.method==='GET')
-          return send(res,200,JSON.stringify(historyRecoveryStatus(storagePath,dataStore)),'application/json; charset=utf-8');
-        if(req.method!=='POST' || req.headers['x-whatsapp-recovery-action']!=='1' ||
-           !String(req.headers['content-type']||'').startsWith('application/json'))
-          return send(res,403,'Recovery requires private admin action');
-        let body='';
-        for await(const chunk of req){body+=chunk.toString('utf8');if(body.length>256)return send(res,413,'Request too large');}
-        let args;
-        try{args=JSON.parse(body);}catch{return send(res,400,'Invalid JSON');}
-        if(!args || !['start','pause','resume'].includes(args.action))
-          return send(res,400,'Invalid recovery operation');
-        const result=setHistoryRecovery(storagePath,args.action,dataStore);
-        return send(res,result.conflict?409:200,JSON.stringify(result),'application/json; charset=utf-8');
       }
       if (isMergeAction) {
         if(req.method==='GET') return send(res,200,JSON.stringify(mergeStatus(storagePath)),'application/json; charset=utf-8');
@@ -270,49 +251,6 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
         fs.rmSync(codeFile, { force: true });
         return send(res, 200, JSON.stringify({ requested: true }), 'application/json');
       }
-      if (isBackfillAction) {
-        if (req.method !== 'POST') return send(res, 405, 'Method not allowed');
-        // Admin-only ingress with a custom JSON header; no public API or
-        // cross-origin form can invoke this. Only the backfill checkpoint is
-        // affected; WhatsApp messages, read receipts and auth are untouched.
-        if (req.headers['x-whatsapp-backfill-action'] !== '1' ||
-            !String(req.headers['content-type'] || '').startsWith('application/json'))
-          return send(res, 403, 'Invalid history recovery request');
-        let body = '';
-        for await (const chunk of req) {
-          body += chunk.toString('utf8');
-          if (body.length > 512) return send(res, 413, 'Request too large');
-        }
-        let params;
-        try { params = JSON.parse(body); }
-        catch { return send(res, 400, 'Invalid JSON'); }
-        if (!params || typeof params !== 'object' || Array.isArray(params) ||
-            typeof params.chatId !== 'string' || params.chatId.length > 300 ||
-            params.chatId.length === 0 || params.action !== 'recheck')
-          return send(res, 400, 'Invalid request');
-        const checkpointPath = path.join(storagePath, '.history-backfill-v2.json');
-        let state;
-        try { state = JSON.parse(fs.readFileSync(checkpointPath, 'utf8')); }
-        catch { return send(res, 503, 'History recovery unavailable'); }
-        if (state.schema !== 2 || !state.chats || !Object.hasOwn(state.chats, params.chatId))
-          return send(res, 404, 'Conversation not found');
-        const entry = state.chats[params.chatId];
-        if (entry.phase !== 'likely_complete' && entry.phase !== 'stalled' && !entry.manualRecheck)
-          return send(res, 409, 'Only probably complete conversations can be reopened');
-        const overrideFile = path.join(storagePath, '.history-backfill-overrides-v1.json');
-        let overrides = {};
-        try { overrides = JSON.parse(fs.readFileSync(overrideFile, 'utf8')); }
-        catch (err) { if (err.code !== 'ENOENT') return send(res, 503, 'Manual review state unavailable'); }
-        if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides))
-          return send(res, 503, 'Invalid manual review state');
-        Object.defineProperty(overrides, params.chatId, {
-          value: Date.now(), enumerable: true, configurable: true, writable: true
-        });
-        const temp = overrideFile + '.' + process.pid + '.tmp';
-        fs.writeFileSync(temp, JSON.stringify(overrides) + '\n', { mode: 0o600 });
-        fs.renameSync(temp, overrideFile);
-        return send(res, 200, JSON.stringify({ accepted: true, state: 'recheck_requested' }), 'application/json');
-      }
       if (isBackup) {
         if (!cloudBackup) return send(res, 503, 'Cloud backup is unavailable');
         if (req.method === 'POST') {
@@ -373,52 +311,6 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
       }
       if (url.pathname === '/api/storage') {
         return send(res, 200, JSON.stringify({ location: (storagePath.startsWith('/share/') || storagePath.startsWith('/media/')) ? 'STORAGE drive' : 'Home Assistant app storage' }), 'application/json');
-      }
-      // Private read-only progress: the checkpoint contains internal chat IDs,
-      // but this ingress response exposes only display names and aggregates.
-      if (url.pathname === '/api/archive/backfill') {
-        if (req.method !== 'GET') return send(res, 405, 'Method not allowed');
-        const file = path.join(storagePath, '.history-backfill-v2.json');
-        let state;
-        try { state = JSON.parse(fs.readFileSync(file, 'utf8')); }
-        catch (err) {
-          if (err.code === 'ENOENT')
-            return send(res, 200, JSON.stringify({state:'not_started'}), 'application/json');
-          return send(res, 503, 'History progress unavailable');
-        }
-        if (state.schema !== 2 || !state.chats || typeof state.chats !== 'object')
-          return send(res, 503, 'History progress invalid');
-        let overrides = {};
-        try { overrides = JSON.parse(fs.readFileSync(path.join(storagePath, '.history-backfill-overrides-v1.json'), 'utf8')); }
-        catch (err) { if (err.code !== 'ENOENT') return send(res, 503, 'Manual review state unavailable'); }
-        const all = Object.values(state.chats);
-        const counts = {};
-        for (const entry of all) counts[entry.phase] = (counts[entry.phase] || 0) + 1;
-        const view = url.searchParams.get('view') === 'probably_complete'
-          ? 'probably_complete' : 'recent';
-        const recent = all.filter(entry => view === 'probably_complete'
-          ? entry.phase === 'likely_complete' && overrides[entry.id] !== true && entry.manualRecheck !== true
-          : entry.requests > 0)
-          .sort((a,b) => String(b.lastAttempt || '').localeCompare(String(a.lastAttempt || '')))
-          .slice(0, view === 'probably_complete' ? 1000 : 60);
-        const chats = recent.map(entry => {
-          const metadata = dataStore?.chatNameStmt?.get(entry.id);
-          const name = dataStore?.displayName?.(entry.id, metadata?.name, !!metadata?.isGroup);
-          const manualRecheck = Number.isSafeInteger(overrides[entry.id]) ? entry.recheckToken !== overrides[entry.id] : (overrides[entry.id] === true && entry.manualRecheck !== true);
-          const phase = manualRecheck && entry.phase === 'likely_complete' ? 'recheck_requested' : entry.phase;
-          const count = dataStore?.chatMessageCountStmt?.get(entry.id)?.total ?? null;
-          return { id: entry.id, name: String(name || (metadata?.isGroup ? 'Group' : 'Conversation')),
-            phase, manualRecheck, completionBasis: entry.completionBasis || null, requests: entry.requests,
-            archivedMessages: count, importedEstimate: entry.importedEstimate,
-            oldestTimestamp: entry.earliest, lastAttempt: entry.lastAttempt || null };
-        });
-        return send(res, 200, JSON.stringify({
-          state: state.active ? 'running' : 'paused',
-          updatedAt: state.updatedAt, startedAt: state.startedAt,
-          conversations: all.length, phases: counts, view,
-          requests: state.requests, requestsToday: state.requestsToday,
-          dailyLimit: 2000, importedEstimate: state.importedEstimate, recent: chats
-        }), 'application/json');
       }
       if (url.pathname === '/api/archive/filter') {
         if (!dataStore) return send(res,503,'Archive search unavailable');
