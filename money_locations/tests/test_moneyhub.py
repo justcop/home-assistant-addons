@@ -1,5 +1,5 @@
 import copy
-from datetime import timedelta
+from datetime import date, timedelta
 from http.cookiejar import Cookie
 import json
 from pathlib import Path
@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from server import Store, apply_action
 from lifestage import LifeStageClient, LifeStageError, Reauthenticate, derive_intermediate_secret, NoRedirects, login_error
-from moneyhub import Moneyhub, today, account_record
+from moneyhub import Moneyhub, today, account_record, calendar_spending
 from model import blank_state, problems, new_snapshot
 import category_catalogue
 
@@ -50,6 +50,82 @@ class FakeClient:
     def forget(self):
         self.connected=False
         self.login_token=None
+
+
+class CalendarSpendingTests(unittest.TestCase):
+    def report(self, rows, now=date(2027,1,10), selected=date(2026,12,1), covered=True):
+        categories=[{'id':'10','name':'Groceries','group_id':'1','custom':False},
+                    {'id':'28','name':'Transfers','group_id':'13','custom':False},
+                    {'id':'29','name':'Paychecks','group_id':'9','custom':False},
+                    {'id':'1','name':'Uncategorized','group_id':'14','custom':False}]
+        custom=[{'id':'mortgage','name':'Mortgage','group_id':'13','custom':True}]
+        meta={'category_catalogue':{'standard':categories,'custom':custom,'groups':{'1':'Groceries','9':'Income','13':'Transfers','14':'Other'}},
+              'last_sync':now.isoformat()+'T12:00:00+00:00',
+              'last_range':{'start':'2026-12-01','end':now.isoformat()} if covered else {'start':'2027-01-01','end':now.isoformat()}}
+        state={'mortgage_payment_category':'mortgage'}
+        records=[]
+        for i,row in enumerate(rows):
+            tx={'uid':str(i),'date':'2026-12-10','status':'posted','amount':'-10','currency':'GBP','category':'10','raw':{}}
+            tx.update(row)
+            records.append((tx,'Fixture account'))
+        return calendar_spending(records,meta,state,date(2026,12,1),now,selected,2)
+
+    def test_calendar_start_transfers_income_refunds_pending(self):
+        d=self.report([
+            {'date':'2026-11-30','amount':'-999'},
+            {'date':'2026-12-01','amount':'-100'},
+            {'date':'2026-12-31','amount':'20'},
+            {'category':'28','amount':'-500'},
+            {'category':'mortgage','amount':'-1200'},
+            {'category':'29','amount':'3000'},
+            {'status':'pending','amount':'-200'},
+            {'deleted':True,'amount':'-200'},
+            {'category':'1','amount':'-25'},
+            {'category':'1','amount':'100'},
+            {'date':'2027-01-01','amount':'-30'},
+        ])
+        self.assertEqual([m['month'] for m in d['months']],['2026-12','2027-01'])
+        dec,jan=d['months']
+        self.assertEqual(dec['total'],105)
+        self.assertEqual(dec['gross'],125)
+        self.assertEqual(dec['refunds'],20)
+        self.assertEqual(dec['review']['Uncategorized / unresolved'],2)
+        self.assertEqual(jan['total'],30)
+        self.assertTrue(dec['complete'])
+        self.assertFalse(jan['complete'])
+        self.assertEqual(d['annualised'],1260)
+        self.assertIsNone(d['averages']['3'])
+
+    def test_recategorisation_and_later_sync_recompute(self):
+        rows=[{'uid':'a','amount':'-100'}]
+        self.assertEqual(self.report(rows)['months'][0]['total'],100)
+        rows[0]['category']='28'
+        rows.append({'uid':'b','date':'2026-12-31','amount':'-40'})
+        self.assertEqual(self.report(rows)['months'][0]['total'],40)
+
+    def test_duplicate_links_and_ambiguous_records(self):
+        d=self.report([
+            {'uid':'a','raw':{'duplicatesUids':['b']}},
+            {'uid':'b'},
+            {'uid':'c','raw':{'duplicatesUids':['unavailable']}},
+            {'uid':'d','raw':{'duplicatesUids':['e']}},
+            {'uid':'e','amount':'-20'},
+            {'currency':'EUR'},
+            {'raw':{'splits':[{'amount':5}]}},
+        ])
+        m=d['months'][0]
+        self.assertEqual(m['total'],20)
+        self.assertEqual(m['excluded']['Duplicate'],1)
+        self.assertEqual(m['review']['Conflicting linked duplicates'],2)
+        self.assertEqual(m['review']['Non-GBP transaction'],1)
+        self.assertEqual(m['review']['Split transaction'],1)
+
+    def test_partial_or_missing_month_does_not_become_zero_or_average(self):
+        d=self.report([{}],covered=False)
+        self.assertEqual(d['months'][0]['total'],10)
+        self.assertFalse(d['months'][0]['range_covered'])
+        self.assertIsNone(d['annualised'])
+        self.assertIsNone(self.report([])['months'][0]['total'])
 
 
 class ImportTests(unittest.TestCase):
