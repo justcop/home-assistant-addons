@@ -4,8 +4,7 @@ import http from 'node:http';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { mergeStatus, scheduleMerge, finaliseMerge } from './archive-merge.mjs';
-import { phoneImportStatus, localPhoneImportStatus, phoneImportPending, phoneImportOwnsRollback, beginPhoneUpload, appendPhoneChunk, startPhoneAnalysis, startLocalPhoneAnalysis, readImportBody, preparePhoneImport, cancelPhoneImport, finalisePhoneImport } from './phone-import.mjs';
+import { phoneImportStatus, localPhoneImportStatus, beginPhoneUpload, appendPhoneChunk, startPhoneAnalysis, startLocalPhoneAnalysis, readImportBody, preparePhoneImport, cancelPhoneImport, finalisePhoneImport } from './phone-import.mjs';
 
 const UI_DIR = fileURLToPath(new URL('./archive-ui/', import.meta.url));
 const API_HOST = '127.0.0.1';
@@ -70,8 +69,7 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
     const isPairing = url.pathname.startsWith('/api/pairing/');
     const isPhoneImport = url.pathname.startsWith('/api/phone-import/');
     const isBackup = url.pathname.startsWith('/api/backup/');
-    const isMergeAction = url.pathname === '/api/archive/merge';
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'POST' && (isPhoneImport || isBackup || isPairing || isMergeAction)))
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'POST' && (isPhoneImport || isBackup || isPairing)))
       return send(res, 405, 'Read-only archive');
     try {
       if (isPhoneImport) {
@@ -103,27 +101,6 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
             default:return send(res,404,'Unknown import action');
           }
         } catch {return reply(409,{error:'Phone import failed or cannot proceed. Check file/key, supported schema, free space, overlapping history, or pending merge. The live archive has not been changed by this request.'});}
-      }
-      if (isMergeAction) {
-        if(req.method==='GET') return send(res,200,JSON.stringify(mergeStatus(storagePath)),'application/json; charset=utf-8');
-        if(req.method!=='POST' || req.headers['x-whatsapp-merge-action']!=='1' ||
-            !String(req.headers['content-type']||'').startsWith('application/json'))
-          return send(res,403,'Merge requires admin confirmation');
-        let body='';
-        for await(const chunk of req){body+=chunk.toString('utf8');if(body.length>256)return send(res,413,'Request too large');}
-        let params;
-        try{params=JSON.parse(body);}catch{return send(res,400,'Invalid JSON');}
-        try{
-          if(phoneImportPending(storagePath)||phoneImportOwnsRollback(storagePath))return send(res,409,'Phone import already pending or awaiting verification');
-          const result=params?.action==='prepare' && params.confirm==='MERGE TRIAL INTO PRODUCTION'
-            ? scheduleMerge(storagePath)
-            : params?.action==='finalise' && params.confirm==='FINALISE VERIFIED MERGE'
-            ? finaliseMerge(storagePath):null;
-          if(!result)return send(res,400,'Explicit action and confirmation required');
-          return send(res,200,JSON.stringify(result),'application/json; charset=utf-8');
-        }catch(err){
-          return send(res,409,JSON.stringify({error:String(err.message||err).slice(0,180)}),'application/json; charset=utf-8');
-        }
       }
       if (isPairing) {
         const phoneFile = path.join(pairingDir, '.whatsapp-pairing-phone');
