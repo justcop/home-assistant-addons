@@ -75,21 +75,35 @@ class Client:
         expected = PREFIX + 'history/' + endpoint
         path = expected + '?' + urlencode({'limit': 50, **(params or {})})
         seen, rows = set(), {}
+        descending, previous_time = True, None
         for _ in range(20):
-            if path in seen or urlsplit(path).path != expected:
+            parsed = urlsplit(path)
+            if path in seen or parsed.scheme or parsed.netloc or parsed.fragment or parsed.path != expected:
                 raise Trading212Error('Invalid history pagination.')
             seen.add(path)
             page = self.get(path)
             if not isinstance(page, dict) or not isinstance(page.get('items'), list) or 'nextPagePath' not in page:
                 raise Trading212Error('Invalid history response.')
+            page_times = []
             for row in page['items']:
                 when = date_of(row)
+                if when is not None:
+                    dt = timestamp(when)
+                    page_times.append(dt)
+                    if previous_time is not None and dt > previous_time:
+                        descending = False
+                    previous_time = dt
                 if when is not None and start < timestamp(when) <= end:
                     ident = identity(row)
                     if ident is None or ident == '':
                         raise Trading212Error('Missing history ID.')
                     rows[str(ident)] = row
             path = page['nextPagePath']
+            # Cash history is paginated newest first. Once an entire ordered
+            # page predates the period, older pages are irrelevant. Never use
+            # this shortcut for orders (unfilled rows lack execution dates).
+            if endpoint == 'transactions' and descending and page_times and len(page_times) == len(page['items']) and max(page_times) <= start:
+                return list(rows.values())
             if not path:
                 return list(rows.values())
         raise Trading212Error('History page limit reached.')

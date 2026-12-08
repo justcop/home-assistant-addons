@@ -79,6 +79,36 @@ class Trading212Tests(unittest.TestCase):
         self.assertEqual([r['reference'] for r in rows], ['d'])
         self.assertEqual(len(calls), 2)
 
+    def test_cash_history_stops_at_older_page(self):
+        c = Fixture('1', 'secret')
+        calls = []
+        def get(path):
+            calls.append(path)
+            if len(calls) == 1:
+                return {'items':[{'dateTime':'2026-12-08T10:00:00Z','reference':'d'}],
+                        'nextPagePath':PREFIX+'history/transactions?cursor=2'}
+            if len(calls) == 2:
+                return {'items':[{'dateTime':'2026-12-01T10:00:00Z','reference':'old'}],
+                        'nextPagePath':PREFIX+'history/transactions?cursor=3'}
+            raise AssertionError('Older history should not be fetched')
+        c.get = get
+        rows = c.history('transactions',datetime(2026,12,7,tzinfo=timezone.utc),NOW,
+                         lambda r:r['dateTime'],lambda r:r['reference'])
+        self.assertEqual([r['reference'] for r in rows],['d'])
+        self.assertEqual(len(calls),2)
+
+    def test_non_descending_history_is_not_truncated(self):
+        c = Fixture('1','secret')
+        pages = iter([
+            {'items':[{'dateTime':'2026-12-01T10:00:00Z','reference':'old'},{'dateTime':'2026-12-08T10:00:00Z','reference':'d'}],'nextPagePath':PREFIX+'history/transactions?cursor=2'},
+            {'items':[{'dateTime':'2026-12-02T10:00:00Z','reference':'older'}],'nextPagePath':PREFIX+'history/transactions?cursor=3'},
+            {'items':[{'dateTime':'2026-12-08T11:00:00Z','reference':'d2'}],'nextPagePath':None}
+        ])
+        c.get=lambda path: next(pages)
+        rows=c.history('transactions',datetime(2026,12,7,tzinfo=timezone.utc),NOW,
+                       lambda r:r['dateTime'],lambda r:r['reference'])
+        self.assertEqual([r['reference'] for r in rows],['d','d2'])
+
     def test_no_live_balance_for_historical_date(self):
         self.assertEqual(self.importer().fetch(state(), '2026-12-07'), {})
 

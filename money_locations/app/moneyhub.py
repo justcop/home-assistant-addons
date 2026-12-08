@@ -553,13 +553,12 @@ class Moneyhub:
             details['warnings'].append(f'{skipped} ambiguous, duplicate-linked or split credit(s) require manual review.')
         details['warnings'].append('Review suggested income and add any missing receipts. An unmatched source remains blank, not zero.')
 
-    def fill_draft(self, state):
-        from model import new_snapshot
-        day=today().isoformat()
-        if any(s['date']==day for s in state['snapshots']):
-            raise LifeStageError('A snapshot already exists for today. Open it in History rather than creating a duplicate.')
-        snapshot=new_snapshot(state,day)
+    def prefill_balances(self, snapshot):
+        """Use cached current-day mapped balances, never future data for past dates."""
+        if snapshot['date'] != today().isoformat():
+            return 0
         applied=0
+        fetched=str(self.meta().get('last_sync') or 'unknown')[:10]
         for source in self.accounts():
             mapping=source['mapping']
             if not mapping or source['closed'] or source['currency']!='GBP' or source['balance'] is None or source['type']=='properties':
@@ -568,11 +567,21 @@ class Moneyhub:
             if aid not in snapshot['balances']:
                 continue
             balance=snapshot['balances'][aid]
+            if balance.get('amount') not in (None,'') or balance.get('confirmed'):
+                continue
             balance['amount']=format(Decimal(source['balance'])*mapping['multiplier'],'f')
             balance['confirmed']=False
-            balance['source_note']='LifeStage balance dated '+(source['balance_date'] or 'unknown')+'; fetched '+str(self.meta().get('last_sync','unknown'))[:10]
+            balance['source_note']='LifeStage balance dated '+(source['balance_date'] or 'unknown')+'; fetched '+fetched
             applied+=1
-        if not applied:
+        return applied
+
+    def fill_draft(self, state):
+        from model import new_snapshot
+        day=today().isoformat()
+        if any(s['date']==day for s in state['snapshots']):
+            raise LifeStageError('A snapshot already exists for today. Open it in History rather than creating a duplicate.')
+        snapshot=new_snapshot(state,day)
+        if not self.prefill_balances(snapshot):
             raise LifeStageError('Map at least one open GBP account with a balance to an active Money Locations account first.')
         snapshot['notes']='Balances imported from LifeStage. Review source dates and confirm each balance. Income and flows still need completing.'
         state['snapshots'].append(snapshot)
