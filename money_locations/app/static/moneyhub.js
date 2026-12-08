@@ -105,10 +105,11 @@ function bindMoneyhub() {
           }
           // Saved settings always supply the login; only the code needs input.
         case "saved-login": {
+          $("#hub-status").textContent="Signing in to LifeStage…";
+          button.textContent="Signing in…";
           const result=await api("moneyhub/login",{use_saved:true});
-          if (result.needs_code) {
-            $("#hub-login").hidden=true;$("#hub-verify").hidden=false;$("#hub-code").focus();
-          } else await route();
+          await route();
+          if (result.needs_code) $("#hub-code")?.focus();
           break;
         }
 
@@ -126,7 +127,10 @@ function bindMoneyhub() {
         case "previous":hubFilter.offset=Math.max(0,hubFilter.offset-100);await route();break;
         case "next":hubFilter.offset+=100;await route();break;
       }
-    } catch(e) {error(e);} finally {button.disabled=false;}
+    } catch(e) {
+      error(e);
+      try {if(container.isConnected) $("#hub-status").innerHTML=hubStatus(await api("moneyhub/status"));} catch (_) {}
+    } finally {button.disabled=false; if(button.dataset.hub==="reauth") button.textContent=button.closest("#hub-verify") ? "Request a new email code" : "Reauthenticate"; if(button.dataset.hub==="saved-login") button.textContent="Connect LifeStage";}
   });
   $("#hub-background").addEventListener("change",async e=>{
     try {await api("moneyhub/settings",{background:e.target.checked});}
