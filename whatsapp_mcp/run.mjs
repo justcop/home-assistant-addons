@@ -11,7 +11,6 @@ import { restoreSelfLid } from './restore-self-lid.mjs';
 import { pruneProtocolNoise } from './protocol-retention.mjs';
 import { configureWhatsAppStorage } from './storage.mjs';
 import { runScheduledPhoneImport, localPhoneImportStatus } from './phone-import.mjs';
-import { runScheduledArchiveMerge } from './archive-merge.mjs';
 
 import { WhatsAppCloudBackup } from './cloud-backup.mjs';
 import { HomeAssistantBackupAlerts } from './home-assistant-alerts.mjs';
@@ -174,12 +173,10 @@ async function main() {
   // even if the admin UI is closed; a key and explicit approval are still required.
   localPhoneImportStatus(storage.dataDir);
   setInterval(()=>localPhoneImportStatus(storage.dataDir),5000).unref();
-  // Execute an explicitly scheduled content-only trial merge before WhatsApp opens the DB.
-  // Failures leave production untouched and are recorded for the private admin UI.
+  // The optional Android restore remains an explicitly authorised offline
+  // operation. Do not initiate historical recovery or legacy trial merging.
   const phoneConsolidation=runScheduledPhoneImport(storage.dataDir);
-  if(phoneConsolidation)console.log('WhatsApp phone history import outcome: '+JSON.stringify({success:phoneConsolidation.success,added:phoneConsolidation.added}));
-  const consolidation = phoneConsolidation ? null : runScheduledArchiveMerge(storage.dataDir);
-  if (consolidation) console.log('WhatsApp archive merge outcome: '+JSON.stringify(consolidation));
+  if(phoneConsolidation)console.log('WhatsApp phone database import outcome: '+JSON.stringify({success:phoneConsolidation.success,added:phoneConsolidation.added}));
   // One-time, non-destructive reversal of the redundant self-LID quarantine.
   const selfLidRestore = await restoreSelfLid(storage.dataDir, opts.phone_number);
   console.log('Self-LID chat restore: '+JSON.stringify(selfLidRestore));
