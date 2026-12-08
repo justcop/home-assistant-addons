@@ -55,3 +55,31 @@ test('replacement upload can be discarded without deleting legacy staged exchang
   assert.equal(JSON.parse(fs.readFileSync(preview,'utf8')).additional,123);
  }finally{fs.rmSync(storage,{recursive:true,force:true});}
 });
+
+test('adaptive 2 MiB chunks reject truncated or oversized bodies and resume exactly',async()=>{
+  fs.mkdirSync('/media/storage',{recursive:true});
+  const storage=fs.mkdtempSync('/media/storage/ci-phone-adaptive-');
+  try{
+    const db=new DatabaseSync(path.join(storage,'whatsapp.db'));db.exec('CREATE TABLE fixture(id INTEGER)');db.close();
+    const fingerprint='d'.repeat(64),total=3*1024*1024+7;
+    const chunk=(data,declared=data.length)=>{
+      const request=Readable.from([data]);
+      request.headers={'x-whatsapp-upload-length':String(declared)};
+      return request;
+    };
+    beginPhoneUpload(storage,{size:total,fingerprint});
+    await assert.rejects(appendPhoneChunk(storage,chunk(Buffer.alloc(10),2*1024*1024),0,fingerprint),/Incomplete upload chunk/);
+    assert.equal(phoneImportStatus(storage).upload.received,0);
+    await assert.rejects(appendPhoneChunk(storage,chunk(Buffer.alloc(10),CHUNK+1),0,fingerprint),/Invalid upload chunk length/);
+    const first=Buffer.alloc(2*1024*1024,0x31);
+    assert.equal((await appendPhoneChunk(storage,chunk(first),0,fingerprint)).received,first.length);
+    // A response lost *after* fsync can be recovered from the persistent position.
+    assert.equal(phoneImportStatus(storage).upload.received,first.length);
+    assert.equal(beginPhoneUpload(storage,{size:total,fingerprint}).received,first.length);
+    await assert.rejects(appendPhoneChunk(storage,chunk(first),0,fingerprint),/offset does not match/);
+    const second=Buffer.alloc(total-first.length,0x32);
+    assert.equal((await appendPhoneChunk(storage,chunk(second),first.length,fingerprint)).received,total);
+    const saved=fs.readFileSync(path.join(storage,'.phone-import','upload.crypt15'));
+    assert.deepEqual(saved,Buffer.concat([first,second]));
+  }finally{fs.rmSync(storage,{recursive:true,force:true});}
+});
