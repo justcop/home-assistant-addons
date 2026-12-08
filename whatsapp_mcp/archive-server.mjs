@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { mergeStatus, scheduleMerge, finaliseMerge } from './archive-merge.mjs';
-import { phoneImportStatus, phoneImportPending, phoneImportOwnsRollback, beginPhoneUpload, appendPhoneChunk, startPhoneAnalysis, readImportBody, preparePhoneImport, cancelPhoneImport, finalisePhoneImport } from './phone-import.mjs';
+import { phoneImportStatus, localPhoneImportStatus, phoneImportPending, phoneImportOwnsRollback, beginPhoneUpload, appendPhoneChunk, startPhoneAnalysis, startLocalPhoneAnalysis, readImportBody, preparePhoneImport, cancelPhoneImport, finalisePhoneImport } from './phone-import.mjs';
 import { historyRecoveryStatus, setHistoryRecovery } from './history-recovery.mjs';
 
 const UI_DIR = fileURLToPath(new URL('./archive-ui/', import.meta.url));
@@ -81,6 +81,7 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
       if (isPhoneImport) {
         const reply=(status,value)=>send(res,status,JSON.stringify(value),'application/json; charset=utf-8');
         if(req.method==='GET' && url.pathname==='/api/phone-import/status')return reply(200,phoneImportStatus(storagePath));
+        if(req.method==='GET' && url.pathname==='/api/phone-import/local-status')return reply(200,localPhoneImportStatus(storagePath));
         if(req.method!=='POST'||req.headers['x-whatsapp-phone-import']!=='1')return send(res,403,'Private admin action required');
         try {
           switch(url.pathname){
@@ -93,6 +94,9 @@ export function createArchiveServer({ apiToken, port = 8100, storagePath = '/dat
             case '/api/phone-import/analyze':
               if(!String(req.headers['content-type']||'').startsWith('application/json'))return send(res,415,'JSON required');
               return reply(202,startPhoneAnalysis(storagePath,JSON.parse((await readImportBody(req,512)).toString()).key,configuredPhoneNumber,req.headers['x-whatsapp-include-new-chats']==='1',req.headers['x-whatsapp-include-gaps']==='1'));
+            case '/api/phone-import/analyze-local':
+              if(!String(req.headers['content-type']||'').startsWith('application/json'))return send(res,415,'JSON required');
+              return reply(202,startLocalPhoneAnalysis(storagePath,JSON.parse((await readImportBody(req,512)).toString()).key,configuredPhoneNumber,req.headers['x-whatsapp-include-new-chats']==='1',req.headers['x-whatsapp-include-gaps']==='1'));
             case '/api/phone-import/prepare':
               if(req.headers['x-whatsapp-import-confirm']!=='IMPORT PHONE HISTORY')return send(res,400,'Explicit confirmation required');
               return reply(200,preparePhoneImport(storagePath));
