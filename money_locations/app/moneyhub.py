@@ -436,6 +436,58 @@ class Moneyhub:
             except (LifeStageError,ValueError):
                 pass
 
+    def prefill_income(self, state, snapshot):
+        """Suggest net income from explicitly mapped, posted GBP credits only."""
+        from model import previous_snapshot
+        previous=previous_snapshot(state,snapshot)
+        rules=state.get('income_category_rules',{})
+        if not previous or not rules:
+            return
+        first=(date.fromisoformat(previous['date'])+timedelta(days=1)).isoformat()
+        last=snapshot['date']
+        with closing(self.connect()) as con:
+            con.execute('BEGIN')
+            meta={r[0]:json.loads(r[1]) for r in con.execute('SELECT key,body FROM mh_meta')}
+            coverage=meta.get('last_range') or {}
+            details={'period_start':first,'period_end':last,'last_sync':meta.get('last_sync'),
+                     'counts':{},'warnings':[]}
+            snapshot['lifestage_income']=details
+            if (not coverage.get('start') or not coverage.get('end')
+                    or coverage['start']>first or coverage['end']<last
+                    or not meta.get('last_sync') or meta['last_sync'][:10]<last):
+                details['warnings'].append('Sync LifeStage through the snapshot date before relying on income figures. No income was prefilled.')
+                return
+            rows=con.execute('SELECT t.body,a.body FROM mh_transactions t JOIN mh_accounts a ON t.account_uid=a.uid WHERE t.day BETWEEN ? AND ?', (first,last)).fetchall()
+        totals={name:Decimal(0) for name in rules}
+        counts={name:0 for name in rules}
+        skipped=0
+        for tx_body,account_body in rows:
+            tx=json.loads(tx_body)
+            account=json.loads(account_body)
+            raw=tx.get('raw',{})
+            if (account.get('type')!='cash' or tx.get('deleted') or tx.get('currency')!='GBP'
+                    or tx.get('status','').lower()!='posted' or Decimal(tx['amount'])<=0):
+                continue
+            category=str(raw.get('categoryId',''))
+            description=' '.join(str(raw.get(k) or '') for k in ('description','cleanDescription','merchantName')).casefold()
+            matches=[name for name,rule in rules.items()
+                     if category in rule['category_ids'] and rule.get('description','').casefold() in description]
+            if not matches:
+                continue
+            if len(matches)!=1 or raw.get('splits') or raw.get('duplicatesUids'):
+                skipped+=1
+                continue
+            name=matches[0]
+            totals[name]+=Decimal(tx['amount'])
+            counts[name]+=1
+        for name,count in counts.items():
+            if count and snapshot['income'].get(name) in (None,''):
+                snapshot['income'][name]=format(totals[name],'.2f')
+                details['counts'][name]=count
+        if skipped:
+            details['warnings'].append(f'{skipped} ambiguous, duplicate-linked or split credit(s) require manual review.')
+        details['warnings'].append('Review suggested income and add any missing receipts. An unmatched source remains blank, not zero.')
+
     def fill_draft(self, state):
         from model import new_snapshot
         day=today().isoformat()
