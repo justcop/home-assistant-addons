@@ -12,7 +12,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from server import Store, apply_action
 from lifestage import LifeStageClient, LifeStageError, Reauthenticate, derive_intermediate_secret, NoRedirects
 from moneyhub import Moneyhub, today, account_record
-from model import blank_state, problems
+from model import blank_state, problems, new_snapshot
 
 
 class FakeClient:
@@ -142,6 +142,48 @@ class ImportTests(unittest.TestCase):
         item=self.hub.transactions()['items'][0]
         self.assertEqual(item['category'],'custom-category')
         self.assertTrue(item['category_confirmed'])
+
+    def test_prefill_income_uses_mapped_posted_credits_in_covered_period(self):
+        first=(today()-timedelta(days=30)).isoformat()
+        state=copy.deepcopy(self.seed)
+        state['income_sources']=['Salary','Rent','Locum']
+        state['income_category_rules']={
+            'Salary':{'category_ids':['29'],'description':'employer'},
+            'Rent':{'category_ids':['116'],'description':''},
+            'Locum':{'category_ids':['29'],'description':'clinic'},
+        }
+        previous=new_snapshot(state,first)
+        previous['status']='final'
+        state['snapshots'].append(previous)
+        base=self.client.txns[0]
+        self.client.txns=[
+            dict(base,uid='salary',categoryId=29,amount=1000,description='Employer payroll'),
+            dict(base,uid='rent',categoryId=116,amount=400),
+            dict(base,uid='locum',categoryId=29,amount=250,description='Clinic payment'),
+            dict(base,uid='unmatched',categoryId=29,amount=999,description='Other credit'),
+            dict(base,uid='pending',categoryId=116,amount=500,status='pending'),
+            dict(base,uid='split',categoryId=116,amount=100,splits=[{'amount':100}]),
+            dict(base,uid='old',categoryId=116,amount=999,date=first),
+        ]
+        self.sync(30)
+        draft=new_snapshot(state,today().isoformat())
+        self.hub.prefill_income(state,draft)
+        self.assertEqual(draft['income'],{'Salary':'1000.00','Rent':'400.00','Locum':'250.00'})
+        self.assertEqual(draft['lifestage_income']['counts'],{'Salary':1,'Rent':1,'Locum':1})
+        self.assertFalse(draft['activity_complete'])
+
+    def test_income_not_prefilled_without_coverage(self):
+        state=copy.deepcopy(self.seed)
+        state['income_sources']=['Salary']
+        state['income_category_rules']={'Salary':{'category_ids':['29']}}
+        previous=new_snapshot(state,(today()-timedelta(days=30)).isoformat())
+        previous['status']='final'
+        state['snapshots'].append(previous)
+        self.sync(1)
+        draft=new_snapshot(state,today().isoformat())
+        self.hub.prefill_income(state,draft)
+        self.assertEqual(draft['income']['Salary'],'')
+        self.assertIn('No income was prefilled',draft['lifestage_income']['warnings'][0])
 
     def test_partial_provider_failure_keeps_previous_data(self):
         self.sync()

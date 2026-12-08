@@ -44,6 +44,16 @@ def validate_state(state):
     for key in ('accounts', 'snapshots', 'valuations', 'income_sources', 'source_notes'):
         if not isinstance(state.get(key), list):
             raise ValueError('Missing or invalid ' + key)
+    rules = state.get('income_category_rules', {})
+    if not isinstance(rules, dict) or any(name not in state['income_sources'] for name in rules):
+        raise ValueError('Invalid LifeStage income mappings.')
+    for rule in rules.values():
+        if (not isinstance(rule, dict) or not isinstance(rule.get('category_ids'), list)
+                or not rule['category_ids'] or len(rule['category_ids']) > 50
+                or any(not isinstance(v, str) or not v.strip() or len(v) > 200 for v in rule['category_ids'])
+                or not isinstance(rule.get('description', ''), str)
+                or len(rule.get('description', '')) > 200):
+            raise ValueError('Invalid LifeStage income mapping.')
     ids = set()
     for a in state['accounts']:
         if not isinstance(a.get('id'), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', a['id']) or a['id'] in ids:
