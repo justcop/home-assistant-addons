@@ -314,6 +314,10 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/moneyhub/categories':
                 self.reply(200,self.server.moneyhub.categories())
                 return
+            if path=='/api/annual':
+                _,state=self.server.store.read()
+                self.reply(200,self.server.moneyhub.annual_overview(state))
+                return
             if path=='/api/moneyhub/spending':
                 query=parse_qs(urlsplit(self.path).query)
                 self.reply(200,self.server.moneyhub.spending(query.get('month',[None])[0]))
