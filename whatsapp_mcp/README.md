@@ -413,6 +413,24 @@ deleted messages. Confirm a schema downgrade is safe before deploying an
 older application build.
 
 
+## Archive browsing and contact labels
+
+The private archive incrementally loads conversation/contact rows when scrolling
+near the bottom of the left pane, and pages older messages when scrolling near
+the top of an open conversation. Search results also load more on scroll. Each
+request is bounded (80 conversations, 100 messages, or 60 search hits), and
+in-flight pagination is deduplicated. The manual pagination buttons remain for
+keyboard access and retries.
+
+WhatsApp `@lid` identities may not include a phone number. The reader uses
+only an existing stored LID-to-phone/contact mapping (including device JID
+normalisation) to display a known name; it does not infer identities from
+message contents or neighbouring contacts. A missing link stays
+`Unknown contact`. A numeric `@broadcast` address represents a broadcast
+list, not a person, and now receives a neutral `Broadcast list` label instead
+of being presented as an unknown individual. These changes do not alter or
+delete any messages.
+
 ## Android phone history import (experimental)
 
 ### Preferred: place the encrypted database on Home Assistant
