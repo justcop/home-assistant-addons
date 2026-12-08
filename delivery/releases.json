@@ -30,9 +30,9 @@
     "image": "ghcr.io/justcop/lastfm-analytics-{arch}"
   },
   "money_locations": {
-    "sha": "0ff0250f64c999aa8bd7a5b66f4d3a4e212bdce8",
-    "compatibility": "51395ae77f6de1e7cdf3c1233e0cd63af58cec96ddf7975c45734c0e829c4a5a",
-    "version": "0.5.6",
+    "sha": "45dfc9dd68cc232944bb6b609d886599e2a40711",
+    "compatibility": "4d2953ec05d84d1a6b598da063d9c89eb3a5461674a8f70ca9cbbad872685d47",
+    "version": "0.5.7",
     "image": "ghcr.io/justcop/money-locations-{arch}"
   },
   "music_video_companion": {
