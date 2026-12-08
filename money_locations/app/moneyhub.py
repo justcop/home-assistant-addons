@@ -372,6 +372,23 @@ class Moneyhub:
                 'last_sync':catalogue.get('last_sync'),
                 'unresolved_count':sum(bool(c.get('unresolved')) for c in items)}
 
+    def spending(self, month=None):
+        """Live calendar-month expenditure, beginning December 2026; no ledger mutations."""
+        first=date(2026,12,1)
+        now=today()
+        current=now.replace(day=1)
+        selected=date.fromisoformat((month or current.isoformat()[:7])+'-01')
+        if selected<first or selected>current:
+            raise ValueError('Choose a month from December 2026 onwards.')
+        with closing(self.connect()) as con:
+            con.execute('BEGIN')
+            meta={r[0]:json.loads(r[1]) for r in con.execute('SELECT key,body FROM mh_meta')}
+            state=json.loads(con.execute('SELECT body FROM state WHERE id=1').fetchone()[0])
+            source_count=con.execute('SELECT count(*) FROM mh_accounts').fetchone()[0]
+            records=[(json.loads(t),json.loads(a)['name'] if a else 'Unknown account')
+                     for t,a in con.execute('SELECT t.body,a.body FROM mh_transactions t LEFT JOIN mh_accounts a ON a.uid=t.account_uid ORDER BY t.day,t.uid')]
+        return calendar_spending(records,meta,state,first,now,selected,source_count)
+
     def transactions(self, search='', account='', offset=0):
         offset=max(0,int(offset))
         clauses=["json_extract(t.body,'$.deleted')=0"]
@@ -643,3 +660,157 @@ class Moneyhub:
         snapshot['notes']='Balances imported from LifeStage. Review source dates and confirm each balance. Income and flows still need completing.'
         state['snapshots'].append(snapshot)
         return snapshot['id']
+
+
+def calendar_spending(records, meta, state, first, now, selected, source_count):
+    from calendar import monthrange
+    catalogue=meta.get('category_catalogue',{})
+    labels={c['id']:c for c in category_catalogue.entries(catalogue)}
+    excluded_ids={state.get('mortgage_payment_category')} | {
+        ident for rule in state.get('income_category_rules',{}).values() for ident in rule['category_ids']}
+    coverage=meta.get('last_range') or {}
+    last_sync=meta.get('last_sync')
+    sync_day=None
+    if last_sync:
+        sync_day=datetime.fromisoformat(last_sync).astimezone(ZoneInfo('Europe/London')).date()
+    months={}
+    cursor=first
+    while cursor<=now:
+        end=cursor.replace(day=monthrange(cursor.year,cursor.month)[1])
+        key=cursor.isoformat()[:7]
+        through=min(now,end)
+        covered=bool(coverage.get('start') and coverage.get('end') and sync_day
+                     and coverage['start']<=cursor.isoformat() and coverage['end']>=through.isoformat()
+                     and sync_day>=through)
+        months[key]={'month':key,'start':cursor.isoformat(),'end':end.isoformat(),
+                     'current':end>=now,'range_covered':covered,'complete':covered and end<now and sync_day>end,
+                     'gross':Decimal(0),'refunds':Decimal(0),'count':0,'seen':0,
+                     'excluded':{},'review':{},'groups':{}}
+        cursor=end+timedelta(days=1)
+    # Provider IDs are unique in storage. Only collapse additional explicit
+    # duplicate links when the posted records agree; never guess from merchants.
+    by_uid={t['uid']:(t,a) for t,a in records if not t.get('deleted')}
+    links={}
+    for uid,(tx,_) in by_uid.items():
+        raw_links=tx.get('raw',{}).get('duplicatesUids') or []
+        if isinstance(raw_links,list):
+            for other in raw_links:
+                other=str(other)
+                if other in by_uid and other!=uid:
+                    links.setdefault(uid,set()).add(other)
+                    links.setdefault(other,set()).add(uid)
+    duplicate_skip=set()
+    duplicate_review=set()
+    visited=set()
+    for uid in links:
+        if uid in visited:
+            continue
+        stack=[uid]
+        component=set()
+        while stack:
+            x=stack.pop()
+            if x in component:
+                continue
+            component.add(x)
+            stack.extend(links.get(x,()))
+        visited.update(component)
+        posted=sorted(x for x in component if by_uid[x][0].get('status','').lower()=='posted')
+        if len(posted)>1:
+            signatures={(by_uid[x][0]['date'],Decimal(by_uid[x][0]['amount']),by_uid[x][0]['currency'],by_uid[x][0].get('category')) for x in posted}
+            if len(signatures)==1 and not any(by_uid[x][0].get('raw',{}).get('splits') for x in posted):
+                duplicate_skip.update(posted[1:])
+            else:
+                duplicate_review.update(posted)
+    chosen=selected.isoformat()[:7]
+    details=[]
+    for tx,account in records:
+        key=tx['date'][:7]
+        if key not in months or tx['date']>now.isoformat() or tx.get('deleted'):
+            continue
+        m=months[key]
+        m['seen']+=1
+        ident=tx.get('category') or ''
+        category=labels.get(ident,{})
+        group=category.get('group') or 'Uncategorized / unresolved'
+        name=category.get('name') or ('Unresolved category '+ident if ident else 'Uncategorized')
+        group_id=category.get('group_id')
+        value=Decimal(tx['amount'])
+        reason=None
+        review=None
+        include=False
+        if tx.get('status','').lower()!='posted':
+            reason='Not posted'
+        elif tx['uid'] in duplicate_skip:
+            reason='Duplicate'
+        elif ident in excluded_ids or group_id in ('9','13') or group.casefold() in ('income','transfers') or (group_id=='15' and name.casefold()=='mortgages'):
+            reason='Income or transfer'
+        elif tx['uid'] in duplicate_review:
+            review='Conflicting linked duplicates'
+        elif tx.get('currency')!='GBP':
+            review='Non-GBP transaction'
+        elif tx.get('raw',{}).get('splits'):
+            review='Split transaction'
+        elif value==0:
+            reason='Zero amount'
+        else:
+            unknown=not category or ident=='1' or not group_id
+            if unknown:
+                review='Uncategorized / unresolved'
+            include=value<0 or (value>0 and not unknown)
+        if reason:
+            m['excluded'][reason]=m['excluded'].get(reason,0)+1
+        if review:
+            m['review'][review]=m['review'].get(review,0)+1
+        if include:
+            m['count']+=1
+            if value<0:
+                m['gross']-=value
+            else:
+                m['refunds']+=value
+            g=m['groups'].setdefault(group,{'net':Decimal(0),'count':0,'categories':{}})
+            g['net']-=value
+            g['count']+=1
+            c=g['categories'].setdefault(ident,{'id':ident,'name':name,'net':Decimal(0),'count':0})
+            c['net']-=value
+            c['count']+=1
+        if key==chosen and (include or review):
+            details.append({'date':tx['date'],'description':tx.get('description'),'account':account,
+                            'category_id':ident,'category':name,'group':group,'amount':float(value),
+                            'currency':tx['currency'],'included':include,'review':review})
+    def figure(m):
+        return float(m['gross']-m['refunds']) if m['count'] or (m['range_covered'] and m['seen']) else None
+    summaries=[]
+    for m in months.values():
+        summaries.append({k:v for k,v in m.items() if k not in ('groups','gross','refunds')} |
+                         {'total':figure(m),'gross':float(m['gross']),'refunds':float(m['refunds'])})
+    picked=months[chosen]
+    groups=[{'name':name,'net':float(g['net']),'count':g['count'],
+             'categories':sorted([{**c,'net':float(c['net'])} for c in g['categories'].values()],key=lambda c:-c['net'])}
+            for name,g in picked['groups'].items()]
+    groups.sort(key=lambda g:-g['net'])
+    finished=[m for m in summaries if not m['current']]
+    def average(n):
+        rows=finished[-n:]
+        if len(rows)!=n or any(not m['complete'] or m['total'] is None for m in rows):
+            return None
+        return round(sum(m['total'] for m in rows)/n,2)
+    annualised=average(12)
+    if annualised is None:
+        valid=[]
+        for m in reversed(finished):
+            if not m['complete'] or m['total'] is None:
+                break
+            valid.append(m['total'])
+            if len(valid)==12:
+                break
+        annualised=round(sum(valid)/len(valid)*12,2) if valid else None
+        annual_months=len(valid)
+    else:
+        annualised=round(annualised*12,2)
+        annual_months=12
+    return {'start':first.isoformat(),'selected':chosen,'months':summaries,
+            'groups':groups,'transactions':details,'last_sync':last_sync,'coverage':coverage,
+            'source_count':source_count,'category_errors':catalogue.get('errors',{}),
+            'averages':{str(n):average(n) for n in (3,6,12)},
+            'annualised':annualised,'annual_months':annual_months}
+
