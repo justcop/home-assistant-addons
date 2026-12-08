@@ -112,3 +112,11 @@
 .search-filters select,.search-filters input{color:var(--text);background:var(--panel2);border:1px solid var(--stroke);border-radius:9px;padding:9px 10px;font:inherit;color-scheme:dark}
 @media(prefers-color-scheme:light){.search-filters select,.search-filters input{color-scheme:light}}
 @media(max-width:700px){.search-query-line{flex-wrap:wrap}.search-query-line button{width:100%}.search-filters label{flex:1 1 125px}}
+
+/* Keep optional one-off Android database import available without crowding routine settings. */
+.advanced-import{margin-top:24px}
+.advanced-import>summary{cursor:pointer;font-weight:650;color:var(--muted);padding:4px 0;list-style-position:inside}
+.advanced-import>summary:hover,.advanced-import[open]>summary{color:var(--accent)}
+.advanced-import>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:5px}
+.advanced-import-body{margin-top:14px}
+.advanced-import-body h3{margin-top:2px}
