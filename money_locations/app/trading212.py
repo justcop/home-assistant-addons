@@ -6,7 +6,7 @@ import json
 import re
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, parse_qs
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from zoneinfo import ZoneInfo
 
@@ -71,9 +71,10 @@ class Client:
                 raise
             raise Trading212Error('Trading 212 connection or response failed.') from None
 
-    def history(self, endpoint, start, end, date_of, identity, params=None):
+    def history(self, endpoint, start, end, date_of, identity):
         expected = PREFIX + 'history/' + endpoint
-        path = expected + '?' + urlencode({'limit': 50, **(params or {})})
+        # A time parameter on the initial transactions request returns HTTP 400.
+        path = expected + '?' + urlencode({'limit': 50})
         seen, rows = set(), {}
         for _ in range(20):
             if path in seen or urlsplit(path).path != expected:
@@ -92,6 +93,17 @@ class Client:
             path = page['nextPagePath']
             if not path:
                 return list(rows.values())
+            if not isinstance(path, str):
+                raise Trading212Error('Invalid history pagination.')
+            # Transactions can return a bare query string rather than a path.
+            if endpoint == 'transactions' and not path.startswith('/'):
+                query = path.removeprefix('?')
+                parsed = urlsplit(path)
+                if parsed.scheme or parsed.netloc or parsed.fragment or not re.fullmatch(r'[A-Za-z0-9%._~+&=:\-?]+', path):
+                    raise Trading212Error('Invalid transaction pagination.')
+                if not parse_qs(query).get('cursor') or not parse_qs(query).get('time'):
+                    raise Trading212Error('Missing transaction pagination cursor or time.')
+                path = expected + '?' + query
         raise Trading212Error('History page limit reached.')
 
 
@@ -108,13 +120,13 @@ def collect(client, start, end):
               'provider_id': str(summary['id']), 'balance': format(amount(summary['totalValue']), 'f'),
               'summary': summary, 'warnings': []}
     endpoints = (
-        ('transactions', 'transactions', lambda r: r['dateTime'], lambda r: r['reference'], {'time': start.isoformat()}),
-        ('trades', 'orders', fill_date, lambda r: r['fill']['id'], {}),
-        ('dividends', 'dividends', lambda r: r['paidOn'], lambda r: r['reference'], {}),
+        ('transactions', 'transactions', lambda r: r['dateTime'], lambda r: r['reference']),
+        ('trades', 'orders', fill_date, lambda r: r['fill']['id']),
+        ('dividends', 'dividends', lambda r: r['paidOn'], lambda r: r['reference']),
     )
-    for key, endpoint, date_of, identity, params in endpoints:
+    for key, endpoint, date_of, identity in endpoints:
         try:
-            result[key] = client.history(endpoint, start, end, date_of, identity, params)
+            result[key] = client.history(endpoint, start, end, date_of, identity)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             detail = str(exc) if isinstance(exc, Trading212Error) else 'Invalid history response.'
             result['warnings'].append(key.capitalize() + ': ' + detail + ' Review manually.')
@@ -207,4 +219,41 @@ class Trading212:
             balance['source_note'] = 'Trading 212 account total, including cash; fetched ' + result['fetched_at']
             if 'flows' in result:
                 balance.update(result['flows'])
+        snapshot['activity_complete'] = False
+
+    @staticmethod
+    def refresh(snapshot, results):
+        if not results:
+            raise Trading212Error('No Trading 212 credentials configured for this snapshot.')
+        # Preserve unrelated accounts and manual inputs. A failed refresh must
+        # not erase a previously imported account or successful history.
+        old = snapshot.get('trading212', {})
+        updated = dict(old)
+        for kind, result in results.items():
+            prior = old.get(kind, {})
+            if 'error' in result and prior.get('balance') is not None:
+                updated[kind] = dict(prior, warnings=prior.get('warnings', []) + ['Refresh failed: ' + result['error'] + ' Previous data retained; review manually.'])
+                continue
+            if 'error' in result:
+                updated[kind] = result
+                continue
+            if prior.get('account_id') and prior['account_id'] != result['account_id']:
+                updated[kind] = dict(prior, warnings=prior.get('warnings', []) + ['Refresh mapping changed; previous data retained.'])
+                continue
+            if prior.get('provider_id') and prior['provider_id'] != result['provider_id']:
+                updated[kind] = dict(prior, warnings=prior.get('warnings', []) + ['Refresh provider account changed; previous data retained.'])
+                continue
+            if result['account_id'] not in snapshot['balances']:
+                updated[kind] = {'error': 'Account is not part of this draft.'}
+                continue
+            b = snapshot['balances'][result['account_id']]
+            b['amount'] = result['balance']
+            b['confirmed'] = False
+            b['source_note'] = 'Trading 212 account total, including cash; fetched ' + result['fetched_at']
+            if 'flows' in result:
+                b.update(result['flows'])
+            elif any(b.get(f) not in (None, '') for f in ('contribution', 'withdrawal')):
+                result['warnings'].append('Existing contribution and withdrawal entries retained; verify them manually.')
+            updated[kind] = result
+        snapshot['trading212'] = updated
         snapshot['activity_complete'] = False
