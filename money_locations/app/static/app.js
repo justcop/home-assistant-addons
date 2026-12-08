@@ -237,7 +237,7 @@ function checkin() {
       "A moment for your money.",
       "Record balances and activity since your previous snapshot.",
     ) +
-    `<section class="panel"><h2>Start a check-in</h2><div class="actions">${input("Snapshot date", 'id="new-date" type="date"', today())}<button class="primary" id="new-snapshot">Start check-in</button></div><p class="muted subtle">Use negative balances for mortgages and credit-card debts. All activity covers the interval between snapshots. Configured Trading 212 accounts are fetched when starting today's check-in; historical dates stay manual.</p></section>${drafts.length ? `<section class="panel"><h2>Continue a draft</h2>${drafts.map((s) => `<p><button data-edit="${s.id}">${day(s.date)}</button></p>`).join("")}</section>` : ""}`
+    `<section class="panel"><h2>Start a check-in</h2><div class="actions">${input("Snapshot date", 'id="new-date" type="date"', today())}<button class="primary" id="new-snapshot">Start check-in</button></div><p class="muted subtle">Use negative balances for mortgages and credit-card debts. All activity covers the interval between snapshots. Today’s check-in uses the last synced mapped LifeStage balances, then fetches configured Trading 212 accounts. Confirm every imported balance. Historical balances stay manual.</p></section>${drafts.length ? `<section class="panel"><h2>Continue a draft</h2>${drafts.map((s) => `<p><button data-edit="${s.id}">${day(s.date)}</button></p>`).join("")}</section>` : ""}`
   );
 }
 
@@ -245,9 +245,9 @@ function trading212Review(s) {
   if (!s.trading212) return "";
   const table = (head, rows) => rows.length ? '<div class="table-wrap"><table><thead><tr>' + head.map(h=>'<th>'+esc(h)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v ?? "")+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>' : '<p class="muted">No records returned for this period.</p>';
   return '<section class="panel"><h2>Trading 212 imported activity</h2><p class="muted subtle">Trades are not contributions or withdrawals. Check cash movements, especially transfers, and confirm each balance. A failed or incomplete history pull does not imply zero activity.</p>'+Object.entries(s.trading212).map(([kind,r])=>{
-    const name=kind.toUpperCase();
+    const name=kind.toUpperCase() + (state.accounts.find(a=>a.id===r.account_id)?.name ? " · " + state.accounts.find(a=>a.id===r.account_id).name : "");
     if(r.error) return '<p class="negative">'+esc(name)+': '+esc(r.error)+'</p>';
-    const trades=(r.trades||[]).map(t=>[t.fill?.filledAt,t.order?.side,t.order?.instrument?.ticker||t.order?.ticker,t.fill?.quantity,t.fill?.price,t.order?.currency,t.fill?.walletImpact?.netValue,t.fill?.walletImpact?.currency]);
+    const trades=(r.trades||[]).map(t=>[t.fill?.filledAt,t.order?.side,t.order?.instrument?.ticker||t.order?.ticker,t.fill?.quantity,t.fill?.price,t.order?.currency||t.order?.instrument?.currency,t.fill?.walletImpact?.netValue,t.fill?.walletImpact?.currency]);
     const cash=(r.transactions||[]).map(t=>[t.dateTime,t.type,t.amount,t.currency]);
     const dividends=(r.dividends||[]).map(t=>[t.paidOn,t.instrument?.ticker||t.ticker,t.amount,t.currency]);
     return '<h3>'+esc(name)+'</h3><p class="muted subtle">Account total: '+esc(r.balance)+' GBP · '+esc(r.period_start)+' to '+esc(r.fetched_at)+'</p>'+(r.warnings||[]).map(w=>'<p class="negative">'+esc(w)+'</p>').join("")+
