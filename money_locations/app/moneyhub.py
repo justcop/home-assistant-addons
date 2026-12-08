@@ -225,6 +225,7 @@ class Moneyhub:
         self.next_background=time.time()+60
         self.worker=None
         self.last_login=0
+        self.auth_feedback=None
         with closing(self.connect()) as con, con:
             init_schema(con)
 
@@ -245,7 +246,8 @@ class Moneyhub:
         return {'saved_login':bool(self.saved_email and self.saved_password), 'connected':self.client.connected, 'needs_code':bool(self.client.login_token and self.client.challenge_until>time.time()),
                 'last_sync':meta.get('last_sync'), 'last_range':meta.get('last_range'),
                 'background':meta.get('background',False), 'transaction_count':count,
-                'account_count':account_count, 'job':job}
+                'account_count':account_count, 'job':job, 'auth_feedback':self.auth_feedback,
+                'challenge_expires_at':self.client.challenge_until if self.client.login_token else None}
 
     def authenticate(self, data, verify=False):
         if not self.lock.acquire(blocking=False):
@@ -255,7 +257,9 @@ class Moneyhub:
                 raise LifeStageError('Please wait a moment before trying again.')
             self.last_login=time.time()
             if verify:
-                return self.client.verify(data.get('code',''))
+                result=self.client.verify(data.get('code',''))
+                self.auth_feedback={'state':'connected','message':'LifeStage verification succeeded.'}
+                return result
             if (self.saved_email and self.saved_password) or data.get('use_saved') is True:
                 if not self.saved_email or not self.saved_password:
                     raise LifeStageError('Add lifestage_email and lifestage_password in the add-on configuration, then restart.')
@@ -268,7 +272,15 @@ class Moneyhub:
             if existing and existing!=owner:
                 raise LifeStageError('This dataset is linked to another LifeStage login. Use the original login to avoid mixing households.')
             self.client.owner_hash=owner
-            return self.client.login(email,data.get('password',''))
+            result=self.client.login(email,data.get('password',''))
+            if result.get('needs_code'):
+                self.auth_feedback={'state':'challenge','message':'LifeStage requested verification. The provider has not confirmed delivery of a code.'}
+            else:
+                self.auth_feedback={'state':'connected','message':'LifeStage sign-in succeeded.'}
+            return result
+        except LifeStageError as exc:
+            self.auth_feedback={'state':'error','message':str(exc)}
+            raise
         finally:
             self.lock.release()
 
@@ -277,6 +289,7 @@ class Moneyhub:
             raise LifeStageError('Wait for the current sync before disconnecting.')
         try:
             self.client.forget()
+            self.auth_feedback=None
             self.settings(False)
         finally:
             self.lock.release()
