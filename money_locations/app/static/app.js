@@ -181,6 +181,21 @@ function spendingPage(d) {
     <section class="panel"><h2>Transaction review</h2><details><summary>All counted and flagged transactions (${d.transactions.length})</summary>${transactionTable(d.transactions)}</details>${reviewCount?`<details open><summary>Transactions requiring review (${reviewCount})</summary>${transactionTable(d.transactions.filter(t=>t.review))}</details>`:""}<p class="muted subtle">Correct categories in LifeStage and sync again. Changes to earlier months update this report without modifying finalised financial snapshots.</p></section>`;
 }
 
+
+function annualPage(d) {
+  const money=(v)=>v==null?"—":gbp(v);
+  const dates=(a,b)=>a&&b?day(a)+" – "+day(b):"No recorded data";
+  const transactionNote=y=>!y.transaction_start?"Not tracked before December 2026":dates(y.transaction_start,y.transaction_end)+(y.transaction_covered?"":" · incomplete sync");
+  const snapshotNote=y=>dates(y.snapshot_start,y.snapshot_end)+(y.estimated_boundary?" · year-boundary estimate":"")+(y.legacy?" · imported history":"");
+  const yearName=y=>String(y.year)+(y.current?" YTD":"");
+  const latest=d.years[0];
+  const table=d.years.map(y=>`<tr><td><strong>${esc(yearName(y))}</strong></td><td class="num">${money(y.income)}</td><td class="num">${money(y.spending)}</td><td class="num">${money(y.savings)}</td><td class="num">${money(y.net_return)}</td><td><small>Income &amp; spending: ${esc(transactionNote(y))}<br>Saving &amp; growth: ${esc(snapshotNote(y))}</small></td></tr>`).join("");
+  const yearDetails=d.years.map(y=>`<details><summary>${esc(yearName(y))} · coverage and estimates</summary><div class="breakdown"><div><span>Income and spending period</span><strong>${esc(transactionNote(y))}</strong></div><div><span>Months with income / spending data</span><strong>${y.income_months||0} / ${y.spending_months||0}</strong></div><div><span>Snapshot period</span><strong>${esc(snapshotNote(y))}</strong></div><div><span>Days covered by snapshots</span><strong>${y.snapshot_days}</strong></div></div>${y.income_review||y.transaction_review?`<p class="notice">Income transactions requiring review: ${y.income_review}; spending transactions requiring review: ${y.transaction_review}.</p>`:""}${y.transaction_start?`<p><a href="#spending/${esc(y.transaction_start.slice(0,7))}">View spending transactions</a></p>`:""}</details>`).join("");
+  return heading("Annual overview","Calendar-year income, spending, saving and investment growth.",'<a class="button" href="#history">Snapshot history</a>')+
+    (latest?`<section class="panel"><h2>${esc(yearName(latest))}</h2><div class="cards">${metric("Mapped net income",latest.income,esc(transactionNote(latest)))}${metric("Actual spending",latest.spending,esc(transactionNote(latest)))}${metric("Inferred savings",latest.savings,esc(snapshotNote(latest)))}${metric("Net investment growth",latest.net_return,esc(snapshotNote(latest)))}</div></section>`:"")+
+    `<section class="panel"><h2>Year by year</h2><div class="table-wrap"><table><thead><tr><th>Calendar year</th><th class="num">Net income</th><th class="num">Spending</th><th class="num">Saving</th><th class="num">Net investment growth</th><th>Coverage</th></tr></thead><tbody>${table}</tbody></table></div><p class="muted subtle">Income and spending use posted LifeStage transactions from 1 December 2026 only. Income includes your mapped sources (${esc(d.income_sources.join(", ")||"none configured")}). Missing figures are not zero. Saving and investment growth use finalised snapshots; investment growth is net of mortgage interest. Snapshot intervals crossing New Year are apportioned by days, so those annual allocations are estimates. Current-year figures stop at the latest available data, not necessarily the same date for all four measures.</p><p class="muted subtle">LifeStage sync: ${d.last_sync?esc(new Date(d.last_sync).toLocaleString("en-GB")):"Never"} · ${d.source_count} source accounts. Coverage refers to imported data, not proof that every bank account is included.</p>${Object.values(d.category_errors||{}).map(w=>`<p class="notice">${esc(w)}</p>`).join("")}</section><section class="panel"><h2>Year detail</h2>${yearDetails}</section>`;
+}
+
 function overview() {
   const r = reports.at(-1);
   if (!r)
@@ -526,7 +541,9 @@ async function route() {
       .querySelectorAll("nav a")
       .forEach((a) => a.classList.toggle("active", a.hash === "#" + page));
     let html;
-    if (page === "spending") {
+    if (page === "annual") {
+      html = annualPage(await api("annual"));
+    } else if (page === "spending") {
       html = spendingPage(await api("moneyhub/spending" + (parts[1] ? "?" + new URLSearchParams({month:parts[1]}) : "")));
     } else if (page === "moneyhub") {
       html = await moneyhubPage();

@@ -385,9 +385,13 @@ class Moneyhub:
             meta={r[0]:json.loads(r[1]) for r in con.execute('SELECT key,body FROM mh_meta')}
             state=json.loads(con.execute('SELECT body FROM state WHERE id=1').fetchone()[0])
             source_count=con.execute('SELECT count(*) FROM mh_accounts').fetchone()[0]
-            records=[(json.loads(t),json.loads(a)['name'] if a else 'Unknown account')
+            records=[(json.loads(t),json.loads(a)['name'] if a else 'Unknown account',json.loads(a).get('type') if a else None)
                      for t,a in con.execute('SELECT t.body,a.body FROM mh_transactions t LEFT JOIN mh_accounts a ON a.uid=t.account_uid ORDER BY t.day,t.uid')]
         return calendar_spending(records,meta,state,first,now,selected,source_count)
+
+    def annual_overview(self, state):
+        from model import all_reports
+        return annual_summary(all_reports(state), self.spending(), today())
 
     def transactions(self, search='', account='', offset=0):
         offset=max(0,int(offset))
@@ -685,13 +689,14 @@ def calendar_spending(records, meta, state, first, now, selected, source_count):
         months[key]={'month':key,'start':cursor.isoformat(),'end':end.isoformat(),
                      'current':end>=now,'range_covered':covered,'complete':covered and end<now and sync_day>end,
                      'gross':Decimal(0),'refunds':Decimal(0),'count':0,'seen':0,
-                     'excluded':{},'review':{},'groups':{}}
+                     'excluded':{},'review':{},'groups':{},'income':Decimal(0),'income_count':0,'income_review':0}
         cursor=end+timedelta(days=1)
     # Provider IDs are unique in storage. Only collapse additional explicit
     # duplicate links when the posted records agree; never guess from merchants.
-    by_uid={t['uid']:(t,a) for t,a in records if not t.get('deleted')}
+    by_uid={row[0]['uid']:row for row in records if not row[0].get('deleted')}
     links={}
-    for uid,(tx,_) in by_uid.items():
+    for uid,row in by_uid.items():
+        tx=row[0]
         raw_links=tx.get('raw',{}).get('duplicatesUids') or []
         if isinstance(raw_links,list):
             for other in raw_links:
@@ -723,7 +728,9 @@ def calendar_spending(records, meta, state, first, now, selected, source_count):
                 duplicate_review.update(posted)
     chosen=selected.isoformat()[:7]
     details=[]
-    for tx,account in records:
+    for row in records:
+        tx,account=row[:2]
+        account_type=row[2] if len(row)>2 else None
         key=tx['date'][:7]
         if key not in months or tx['date']>now.isoformat() or tx.get('deleted'):
             continue
@@ -735,6 +742,17 @@ def calendar_spending(records, meta, state, first, now, selected, source_count):
         name=category.get('name') or ('Unresolved category '+ident if ident else 'Uncategorized')
         group_id=category.get('group_id')
         value=Decimal(tx['amount'])
+        raw=tx.get('raw',{})
+        description=' '.join(str(raw.get(k) or '') for k in ('description','cleanDescription','merchantName')).casefold()
+        income_matches=[name for name,rule in state.get('income_category_rules',{}).items()
+                        if ident in rule['category_ids'] and rule.get('description','').casefold() in description]
+        if value>0 and income_matches and tx.get('status','').lower()=='posted' and tx['uid'] not in duplicate_skip:
+            if (len(income_matches)==1 and account_type=='cash' and tx.get('currency')=='GBP'
+                    and tx['uid'] not in duplicate_review and not raw.get('splits')):
+                m['income']+=value
+                m['income_count']+=1
+            else:
+                m['income_review']+=1
         reason=None
         review=None
         include=False
@@ -781,8 +799,9 @@ def calendar_spending(records, meta, state, first, now, selected, source_count):
         return float(m['gross']-m['refunds']) if m['count'] or (m['range_covered'] and m['seen']) else None
     summaries=[]
     for m in months.values():
-        summaries.append({k:v for k,v in m.items() if k not in ('groups','gross','refunds')} |
-                         {'total':figure(m),'gross':float(m['gross']),'refunds':float(m['refunds'])})
+        summaries.append({k:v for k,v in m.items() if k not in ('groups','gross','refunds','income')} |
+                         {'total':figure(m),'gross':float(m['gross']),'refunds':float(m['refunds']),
+                          'income':float(m['income']) if m['income_count'] or (state.get('income_category_rules') and m['range_covered'] and m['seen'] and not m['income_review']) else None})
     picked=months[chosen]
     groups=[{'name':name,'net':float(g['net']),'count':g['count'],
              'categories':sorted([{**c,'net':float(c['net'])} for c in g['categories'].values()],key=lambda c:-c['net'])}
@@ -811,6 +830,65 @@ def calendar_spending(records, meta, state, first, now, selected, source_count):
     return {'start':first.isoformat(),'selected':chosen,'months':summaries,
             'groups':groups,'transactions':details,'last_sync':last_sync,'coverage':coverage,
             'source_count':source_count,'category_errors':catalogue.get('errors',{}),
+            'income_sources':list(state.get('income_category_rules',{})),
             'averages':{str(n):average(n) for n in (3,6,12)},
             'annualised':annualised,'annual_months':annual_months}
 
+
+def annual_summary(reports, spending, now):
+    """Aggregate finalised snapshot flows by overlapping calendar days.
+    Only boundary-crossing intervals are estimated; no extrapolation beyond snapshots.
+    """
+    first=min([now.year]+[int(r['date'][:4]) for r in reports]+[int(m['month'][:4]) for m in spending['months']])
+    years={}
+    for year in range(first,now.year+1):
+        years[year]={'year':year,'current':year==now.year,'savings':Decimal(0),
+                     'net_return':Decimal(0),'snapshot_days':0,'snapshot_start':None,'snapshot_end':None,
+                     'estimated_boundary':False,'legacy':False,'income':None,'spending':None,
+                     'transaction_start':None,'transaction_end':None,'months_count':0,'transaction_covered':False,
+                     'transaction_review':0,'income_review':0}
+    for r in reports:
+        if not r.get('previous_date') or r.get('savings') is None or r.get('net_return') is None:
+            continue
+        start=date.fromisoformat(r['previous_date'])+timedelta(days=1)
+        end=date.fromisoformat(r['date'])
+        days=(end-start).days+1
+        if days<=0:
+            continue
+        for year in range(start.year,min(end.year,now.year)+1):
+            if year not in years:
+                continue
+            lo=max(start,date(year,1,1))
+            hi=min(end,date(year,12,31),now)
+            if hi<lo:
+                continue
+            n=(hi-lo).days+1
+            row=years[year]
+            row['snapshot_days']+=n
+            row['snapshot_start']=min(row['snapshot_start'] or lo.isoformat(),lo.isoformat())
+            row['snapshot_end']=max(row['snapshot_end'] or hi.isoformat(),hi.isoformat())
+            row['estimated_boundary']|=n!=days
+            row['legacy']|=bool(r.get('legacy'))
+            for key in ('savings','net_return'):
+                row[key]+=Decimal(str(r[key]))*Decimal(n)/Decimal(days)
+    for year,row in years.items():
+        ms=[m for m in spending['months'] if int(m['month'][:4])==year]
+        if ms:
+            row['transaction_start']=ms[0]['start']
+            row['transaction_end']=min(ms[-1]['end'],now.isoformat(),spending.get('coverage',{}).get('end') or now.isoformat())
+            row['months_count']=len(ms)
+            row['transaction_covered']=all(m['range_covered'] and (m['current'] or m['complete']) for m in ms)
+            row['transaction_review']=sum(sum(m['review'].values()) for m in ms)
+            row['income_review']=sum(m.get('income_review',0) for m in ms)
+            for key,source in (('income','income'),('spending','total')):
+                vals=[m[source] for m in ms if m.get(source) is not None]
+                if vals:
+                    row[key]=round(sum(vals),2)
+                row[key+'_months']=len(vals)
+        for key in ('savings','net_return'):
+            row[key]=float(row[key].quantize(Decimal('.01'))) if row['snapshot_days'] else None
+        row['snapshot_full_year']=row['snapshot_start']==f'{year}-01-01' and row['snapshot_end']==f'{year}-12-31' and not row['current']
+        row['transaction_full_year']=bool(ms and not row['current'] and row['transaction_covered'] and row['transaction_start']==f'{year}-01-01' and len(ms)==12)
+    return {'years':list(reversed(list(years.values()))),'last_sync':spending.get('last_sync'),
+            'income_sources':spending.get('income_sources',[]),'category_errors':spending.get('category_errors',{}),
+            'source_count':spending.get('source_count',0)}
