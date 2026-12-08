@@ -119,7 +119,7 @@ def apply_action(state, action, data):
         prior = next((v for v in state['snapshots'] if v['id']==s['id']), None)
         if not prior:
             raise ValueError('Snapshot not found.')
-        if (prior.get('trading212') or prior.get('lifestage_income')) and s['date'] != prior['date']:
+        if (prior.get('trading212') or prior.get('lifestage_income') or prior.get('lifestage_mortgage')) and s['date'] != prior['date']:
             raise ValueError('Discard and recreate an imported snapshot to change its date.')
         # Preserve the account checklist captured when this snapshot was created.
         s['required_accounts'] = prior['required_accounts']
