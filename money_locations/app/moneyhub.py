@@ -176,6 +176,8 @@ def validate_export(payload, state):
             day_value(meta['last_range'].get(k))
     if meta.get('owner_hash') is not None:
         text_value(meta['owner_hash'],200)
+    if 'category_catalogue' in meta:
+        category_catalogue.validate_saved(meta['category_catalogue'])
     return accounts,transactions
 
 
