@@ -417,11 +417,15 @@ older application build.
 
 ### Preferred: place the encrypted database on Home Assistant
 
-On the external STORAGE disk, copy the full Android encrypted database into
-`/media/storage/whatsapp-phone-import-inbox/` using the exact name
-`msgstore.db.crypt15`. For reliable SMB/Samba copies, upload as
-`msgstore.db.crypt15.part` and **rename to `msgstore.db.crypt15` only after copying finishes**.
-The application creates the import folder when it starts or when import status is requested.
+Copy the full Android encrypted database to
+`/media/storage/msgstore.db.crypt15` on the external STORAGE disk, or into
+`/media/storage/whatsapp-phone-import-inbox/msgstore.db.crypt15`.
+Both locations are monitored, with a root-level copy taking precedence when
+both exist. The add-on creates the dedicated import folder automatically.
+For reliable SMB/Samba copies, start with a `msgstore.db.crypt15.part` name
+and **rename to `msgstore.db.crypt15` only after copying finishes**. If a
+copy to the final filename is already underway, let it finish: the app will
+continue watching for a stable file and won't decrypt automatically.
 
 The app checks this directory every five seconds, even with its UI closed.
 It does not assume a file is finished simply because it exists: the final
