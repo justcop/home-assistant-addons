@@ -457,6 +457,20 @@ class Handler(BaseHTTPRequestHandler):
                     revision,result=self.server.store.mutate(data['revision'],reason,lambda s:apply_action(s,action,data))
                 finally:
                     self.server.moneyhub.lock.release()
+            elif action == 'trading212_refresh':
+                from moneyhub import today
+                current, source_state = self.server.store.read()
+                if current != data['revision']:
+                    raise Conflict('Reload before refreshing Trading 212.')
+                target = next((s for s in source_state['snapshots'] if s['id'] == data['id']), None)
+                if not target or target['status'] != 'draft' or target['date'] != today().isoformat():
+                    raise ValueError('Only today’s unfinished snapshot can be refreshed.')
+                results = self.server.trading212.fetch(source_state, target['date'])
+                def refresh_draft(state):
+                    draft = next(s for s in state['snapshots'] if s['id'] == target['id'])
+                    self.server.trading212.refresh(draft, results)
+                    return draft['id']
+                revision,result=self.server.store.mutate(data['revision'],reason,refresh_draft)
             elif action == 'new':
                 current, source_state = self.server.store.read()
                 if current != data['revision']:

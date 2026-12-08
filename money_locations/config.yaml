@@ -1,5 +1,5 @@
 name: Money Locations
-version: 0.5.7
+version: 0.5.8
 slug: money_locations
 description: Net financial assets, inferred savings and investment returns from flexible
   snapshots.

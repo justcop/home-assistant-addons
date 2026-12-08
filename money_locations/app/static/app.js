@@ -241,18 +241,21 @@ function checkin() {
 }
 
 function trading212Review(s) {
-  if (!s.trading212) return "";
-  const table = (head, rows) => rows.length ? '<div class="table-wrap"><table><thead><tr>' + head.map(h=>'<th>'+esc(h)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v ?? "")+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>' : '<p class="muted">No records returned for this period.</p>';
-  return '<section class="panel"><h2>Trading 212 imported activity</h2><p class="muted subtle">Trades are not contributions or withdrawals. Check cash movements, especially transfers, and confirm each balance. A failed or incomplete history pull does not imply zero activity.</p>'+Object.entries(s.trading212).map(([kind,r])=>{
+  if (!s.trading212 && !(s.status === "draft" && s.date === today())) return "";
+  const refresh = s.status === "draft" && s.date === today() ? '<p><button type="button" id="refresh-trading212">Refresh Trading 212 data</button></p>' : "";
+  const table = (head, rows) => rows.length ? '<div class="table-wrap"><table><thead><tr>' + head.map(h=>'<th>'+esc(h)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v ?? "—")+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>' : '<p class="muted">No records returned for this period.</p>';
+  return '<section class="panel"><h2>Trading 212 imported activity</h2>'+refresh+'<p class="muted subtle">Trades are not contributions or withdrawals. Check cash movements, especially transfers, and confirm each balance. A failed or incomplete history pull does not imply zero activity.</p>'+Object.entries(s.trading212 || {}).map(([kind,r])=>{
     const name=kind.toUpperCase();
     if(r.error) return '<p class="negative">'+esc(name)+': '+esc(r.error)+'</p>';
-    const trades=(r.trades||[]).map(t=>[t.fill?.filledAt,t.order?.side,t.order?.instrument?.ticker||t.order?.ticker,t.fill?.quantity,t.fill?.price,t.order?.currency,t.fill?.walletImpact?.netValue,t.fill?.walletImpact?.currency]);
+    const trades=(r.trades||[]).map(t=>[t.fill?.filledAt,t.order?.side,t.order?.instrument?.ticker||t.order?.ticker,t.fill?.quantity,t.fill?.price,t.order?.instrument?.currency||t.order?.currency,t.fill?.walletImpact?.netValue,t.fill?.walletImpact?.currency]);
     const cash=(r.transactions||[]).map(t=>[t.dateTime,t.type,t.amount,t.currency]);
+    const count = (key, rows) => Array.isArray(r[key]) ? rows.length : "unavailable";
+    const records = (key, head, rows) => Array.isArray(r[key]) ? table(head,rows) : '<p class="negative">History not retrieved; do not assume zero activity.</p>';
     const dividends=(r.dividends||[]).map(t=>[t.paidOn,t.instrument?.ticker||t.ticker,t.amount,t.currency]);
     return '<h3>'+esc(name)+'</h3><p class="muted subtle">Account total: '+esc(r.balance)+' GBP · '+esc(r.period_start)+' to '+esc(r.fetched_at)+'</p>'+(r.warnings||[]).map(w=>'<p class="negative">'+esc(w)+'</p>').join("")+
-      '<details><summary>Executed buys and sells ('+trades.length+')</summary>'+table(["Time","Side","Ticker","Quantity","Price","Currency","Cash impact","Cash currency"],trades)+'</details>'+
-      '<details><summary>Cash movements ('+cash.length+')</summary>'+table(["Time","Type","Amount","Currency"],cash)+'</details>'+
-      '<details><summary>Dividends ('+dividends.length+')</summary>'+table(["Time","Ticker","Amount","Currency"],dividends)+'</details>';
+      '<details><summary>Executed buys and sells ('+count('trades',trades)+')</summary>'+records('trades',["Time","Side","Ticker","Quantity","Price","Currency","Cash impact","Cash currency"],trades)+'</details>'+
+      '<details><summary>Cash movements ('+count('transactions',cash)+')</summary>'+records('transactions',["Time","Type","Amount","Currency"],cash)+'</details>'+
+      '<details><summary>Dividends ('+count('dividends',dividends)+')</summary>'+records('dividends',["Time","Ticker","Amount","Currency"],dividends)+'</details>';
   }).join("")+'</section>';
 }
 
@@ -532,6 +535,21 @@ document.addEventListener("click", async (e) => {
       case "new-snapshot": {
         const id = await action("new", { date: $("#new-date").value });
         location.hash = "edit/" + id;
+        break;
+      }
+      case "refresh-trading212": {
+        if (!confirm("Refresh Trading 212 balances and available contributions/withdrawals? These fields for matched GIA and ISA accounts will be replaced; other account entries, income and adjustments are kept.")) break;
+        const form = $("#snapshot-form");
+        form.inert = true;
+        b.textContent = "Refreshing…";
+        try {
+          clearTimeout(timer);
+          await saveChain;
+          if (dirty) await saveEdit();
+          await action("trading212_refresh", {id: editing.id});
+          dirty = false;
+          await route();
+        } finally { form.inert = false; b.textContent = "Refresh Trading 212 data"; }
         break;
       }
       case "preview-button":
