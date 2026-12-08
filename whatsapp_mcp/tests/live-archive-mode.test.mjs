@@ -24,7 +24,7 @@ test('advanced Android import and verified rollback remain available without his
   const app=read('archive-ui/app.js');
   const server=read('archive-server.mjs');
   const a=html.indexOf('<details id="advanced-phone-import"');
-  const b=html.indexOf('</details>',a);
+  const b=html.indexOf('<div id="search-view"',a);
   assert.ok(a>=0 && b>a);
   assert.match(html.slice(a,b),/phone-import-local-analyze/);
   assert.match(html.slice(a,b),/phone-import-finalise/);
