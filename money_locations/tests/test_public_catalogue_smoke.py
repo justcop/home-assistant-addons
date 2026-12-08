@@ -6,6 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from consumer_categories import public_asset, Scripts, literal_rows
 from category_catalogue import public_reference, records
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 class PublicCatalogueSmoke(unittest.TestCase):
     def test_public_catalogue(self):
@@ -17,14 +18,22 @@ class PublicCatalogueSmoke(unittest.TestCase):
             parser=Scripts()
             parser.feed(page)
             print('PUBLIC HTML:',len(page),'scripts:',parser.paths,flush=True)
-            for path in parser.paths[:12]:
+            def inspect(path):
                 try:
                     asset=public_asset(path)
-                    print('PUBLIC SCRIPT:',path,'length:',len(asset),'literal rows:',len(list(literal_rows(asset))),'category exports:',asset.count('transactionCategories'),flush=True)
-                    if 'transactionCategories' in asset:
-                        print('CATEGORY EXPORT CONTEXT:',[asset[max(0,m.start()-80):m.start()+80] for m in list(re.finditer('transactionCategories',asset))[:6]],flush=True)
-                    print('PUBLIC CHUNK REFERENCES:',list(dict.fromkeys(re.findall(r'[A-Za-z0-9_.-]{8,100}\\.js',asset)))[:20],flush=True)
+                    data=list(literal_rows(asset))
+                    if data or 'transactionCategories' in asset:
+                        print('PUBLIC SCRIPT:',path,'length:',len(asset),'literal rows:',len(data),'category exports:',asset.count('transactionCategories'),flush=True)
+                        if data:
+                            print('PUBLIC NUMERIC DEFINITIONS:',data[:150],flush=True)
+                        else:
+                            print('CATEGORY EXPORT CONTEXT:',[asset[max(0,m.start()-80):m.start()+80] for m in list(re.finditer('transactionCategories',asset))[:6]],flush=True)
+                    return data
                 except Exception as exc:
                     print('PUBLIC SCRIPT FAILED:',path,type(exc).__name__,str(exc)[:150],flush=True)
+                    return []
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                all_rows=[item for batch in pool.map(inspect,dict.fromkeys(parser.paths)) for item in batch]
+            print('PUBLIC ROW COUNT:',len(all_rows),flush=True)
         except Exception as exc:
             print('PUBLIC CATALOGUE FAILED:',type(exc).__name__,str(exc)[:150],flush=True)
