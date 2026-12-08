@@ -130,3 +130,14 @@ This is an unofficial read-only integration using the website protocol verified 
 Remove an income source in **Backups & settings** to stop offering it in new check-ins. Previously recorded income remains attached to its original snapshot. Empty placeholders are removed, so unused test sources disappear from existing drafts too.
 
 Positive financial values are green, negative values red, and zero or unavailable values neutral. This also applies to percentages, imported LifeStage balances/transactions and editable financial inputs. The slate and blue app theme keeps these colours distinct from navigation and buttons.
+
+
+## Trading 212 read-only snapshot import
+
+In Home Assistant, open Money Locations > Configuration. Generate separate API key/secret pairs in Trading 212 for Invest (GIA) and Stocks & Shares ISA, with read access to account data and historical orders, transactions and dividends. Do not enable trading or order-management permissions. Enter the pairs in `trading212_gia_key`, `trading212_gia_secret`, `trading212_isa_key` and `trading212_isa_secret`. Restart. Never put keys into a snapshot or source control.
+
+The matching Money Locations accounts must be active Stocks accounts with wrapper None (GIA) or ISA (ISA). A unique account containing Trading 212 in its name is detected automatically; otherwise enter the exact ledger account name or ID in `trading212_gia_account` or `trading212_isa_account`. Verify the keys were generated in the intended account.
+
+Starting today's check-in (including the LifeStage draft path) reads the API account total and period history. API balances override LifeStage only for successfully matched accounts, and require confirmation. Historical-date drafts are not populated with live values. The previous final snapshot's fetch timestamp is the lower boundary when available; otherwise the previous date is treated as end of day (opening snapshot: today's history). This is a current balance, not an end-of-day statement. Trades, cash movements and dividends are retained for review in the draft. Cash deposits and withdrawals are prefilled only when all transaction types/currencies can be classified conservatively; transfers and unknown types require manual review. Buys/sells, dividends, fees and interest are never counted as new contributions. All income and flows still require your review. The account balance includes broker cash, so do not also track that cash separately.
+
+History pagination is bounded (20 pages per endpoint, 25-second request budget per account); failures and incomplete history are displayed in the draft, not treated as zero. To retry, discard and recreate an unfinished draft; retain any manual inputs first. The SIPP is not supported by Trading 212's public API; keep using LifeStage if available or manually record it. No orders can be placed by this integration. API keys stay in Home Assistant configuration, not ledger exports.

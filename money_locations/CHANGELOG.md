@@ -1,3 +1,7 @@
+## 0.5.7
+
+- Add read-only Trading 212 GIA and ISA snapshot imports, historical trades, cash movements and dividends with draft review. SIPP remains manual/LifeStage.
+
 # Changelog
 
 ## 0.5.2

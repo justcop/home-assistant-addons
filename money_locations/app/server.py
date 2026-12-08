@@ -23,6 +23,7 @@ from model import blank_state, validate_state, new_snapshot, problems, report, a
 
 from moneyhub import Moneyhub, init_schema, export_data, restore_data, validate_export
 from cloudflare_access import CloudflareAccess, AccessDenied
+from trading212 import Trading212
 
 ROOT = Path(__file__).parent
 MAX_BODY = 100 * 1024 * 1024
@@ -118,6 +119,8 @@ def apply_action(state, action, data):
         prior = next((v for v in state['snapshots'] if v['id']==s['id']), None)
         if not prior:
             raise ValueError('Snapshot not found.')
+        if prior.get('trading212') and s['date'] != prior['date']:
+            raise ValueError('Discard and recreate a Trading 212 snapshot to change its date.')
         # Preserve the account checklist captured when this snapshot was created.
         s['required_accounts'] = prior['required_accounts']
         if prior['status']=='final' and s['status']!='final':
@@ -418,7 +421,16 @@ class Handler(BaseHTTPRequestHandler):
                 elif operation=='map':
                     hub.map_account(data.get('uid'),data.get('account_id'),data.get('multiplier',1)); result={'ok':True}
                 elif operation=='draft':
-                    revision,result_id=self.server.store.mutate(data['revision'],'moneyhub_draft',hub.fill_draft)
+                    from moneyhub import today
+                    current, source_state = self.server.store.read()
+                    if current != data['revision']:
+                        raise Conflict('Reload before starting a snapshot.')
+                    results = self.server.trading212.fetch(source_state, today().isoformat())
+                    def imported_draft(state):
+                        sid = hub.fill_draft(state)
+                        self.server.trading212.apply(next(s for s in state['snapshots'] if s['id'] == sid), results)
+                        return sid
+                    revision,result_id=self.server.store.mutate(data['revision'],'moneyhub_draft',imported_draft)
                     result={'revision':revision,'result':result_id}
                 else:
                     self.reply(404,{'error':'Not found.'});return
@@ -445,6 +457,18 @@ class Handler(BaseHTTPRequestHandler):
                     revision,result=self.server.store.mutate(data['revision'],reason,lambda s:apply_action(s,action,data))
                 finally:
                     self.server.moneyhub.lock.release()
+            elif action == 'new':
+                current, source_state = self.server.store.read()
+                if current != data['revision']:
+                    raise Conflict('Reload before starting a snapshot.')
+                if any(s['date'] == data['date'] for s in source_state['snapshots']):
+                    raise ValueError('A snapshot already exists on this date. Open it in History.')
+                results = self.server.trading212.fetch(source_state, data['date'])
+                def imported_new(state):
+                    sid = apply_action(state, action, data)
+                    self.server.trading212.apply(next(s for s in state['snapshots'] if s['id'] == sid), results)
+                    return sid
+                revision,result=self.server.store.mutate(data['revision'],reason,imported_new)
             else:
                 revision,result=self.server.store.mutate(data['revision'],reason,lambda s:apply_action(s,action,data))
             self.reply(200,{'revision':revision,'result':result})
@@ -456,11 +480,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(500,{'error':'The operation could not be saved. Your previous data is unchanged.'})
 
 
-def create_server(path, host='0.0.0.0', port=8099, local=False, password='', direct=False, moneyhub=None, access=None):
+def create_server(path, host='0.0.0.0', port=8099, local=False, password='', direct=False, moneyhub=None, access=None, trading212=None):
     server=ThreadingHTTPServer((host,port),Handler)
     server.access=access if access is not None else CloudflareAccess({})
     server.store=Store(path)
     server.moneyhub=moneyhub or Moneyhub(path)
+    server.trading212=trading212 or Trading212()
     server.local=local
     server.direct=direct
     server.salt=secrets.token_bytes(32)
@@ -537,9 +562,10 @@ if __name__=='__main__':
     path=persistent_path(data_dir, shared)
     hub=Moneyhub(path,saved_email=options.get('lifestage_email',''),saved_password=options.get('lifestage_password',''))
     access=CloudflareAccess(options)
-    server=create_server(path,moneyhub=hub,host='127.0.0.1' if local else '0.0.0.0',port=int(os.environ.get('PORT','8099')),local=local,password=password,access=access)
+    t212=Trading212(options)
+    server=create_server(path,moneyhub=hub,host='127.0.0.1' if local else '0.0.0.0',port=int(os.environ.get('PORT','8099')),local=local,password=password,access=access,trading212=t212)
     if not local and (password or access.enabled):
-        direct=create_server(path,port=8100,password=password,direct=True,moneyhub=server.moneyhub,access=access)
+        direct=create_server(path,port=8100,password=password,direct=True,moneyhub=server.moneyhub,access=access,trading212=t212)
         threading.Thread(target=direct.serve_forever, daemon=True).start()
     threading.Thread(target=server.moneyhub.background_loop,daemon=True).start()
     print('Money Locations ready; database: '+str(path), flush=True)
