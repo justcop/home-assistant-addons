@@ -119,8 +119,8 @@ def apply_action(state, action, data):
         prior = next((v for v in state['snapshots'] if v['id']==s['id']), None)
         if not prior:
             raise ValueError('Snapshot not found.')
-        if prior.get('trading212') and s['date'] != prior['date']:
-            raise ValueError('Discard and recreate a Trading 212 snapshot to change its date.')
+        if (prior.get('trading212') or prior.get('lifestage_income')) and s['date'] != prior['date']:
+            raise ValueError('Discard and recreate an imported snapshot to change its date.')
         # Preserve the account checklist captured when this snapshot was created.
         s['required_accounts'] = prior['required_accounts']
         if prior['status']=='final' and s['status']!='final':
@@ -182,11 +182,14 @@ def apply_action(state, action, data):
             raise ValueError('Enter a source name up to 100 characters.')
         if name not in state['income_sources']:
             state['income_sources'].append(name)
+    elif action == 'income_category_rules':
+        state['income_category_rules'] = deepcopy(data['rules'])
     elif action == 'remove_income_source':
         name = str(data['name']).strip()
         if name not in state['income_sources']:
             raise ValueError('Income source not found.')
         state['income_sources'].remove(name)
+        state.get('income_category_rules', {}).pop(name, None)
         # Retain recorded history, but remove empty placeholders from old drafts.
         for snapshot in state['snapshots']:
             value = snapshot.get('income', {}).get(name)
@@ -428,7 +431,9 @@ class Handler(BaseHTTPRequestHandler):
                     results = self.server.trading212.fetch(source_state, today().isoformat())
                     def imported_draft(state):
                         sid = hub.fill_draft(state)
-                        self.server.trading212.apply(next(s for s in state['snapshots'] if s['id'] == sid), results)
+                        snapshot = next(s for s in state['snapshots'] if s['id'] == sid)
+                        hub.prefill_income(state, snapshot)
+                        self.server.trading212.apply(snapshot, results)
                         return sid
                     revision,result_id=self.server.store.mutate(data['revision'],'moneyhub_draft',imported_draft)
                     result={'revision':revision,'result':result_id}
@@ -466,7 +471,9 @@ class Handler(BaseHTTPRequestHandler):
                 results = self.server.trading212.fetch(source_state, data['date'])
                 def imported_new(state):
                     sid = apply_action(state, action, data)
-                    self.server.trading212.apply(next(s for s in state['snapshots'] if s['id'] == sid), results)
+                    snapshot = next(s for s in state['snapshots'] if s['id'] == sid)
+                    self.server.moneyhub.prefill_income(state, snapshot)
+                    self.server.trading212.apply(snapshot, results)
                     return sid
                 revision,result=self.server.store.mutate(data['revision'],reason,imported_new)
             else:
