@@ -119,7 +119,7 @@ def apply_action(state, action, data):
         prior = next((v for v in state['snapshots'] if v['id']==s['id']), None)
         if not prior:
             raise ValueError('Snapshot not found.')
-        if (prior.get('trading212') or prior.get('lifestage_income')) and s['date'] != prior['date']:
+        if (prior.get('trading212') or prior.get('lifestage_income') or prior.get('lifestage_mortgage')) and s['date'] != prior['date']:
             raise ValueError('Discard and recreate an imported snapshot to change its date.')
         # Preserve the account checklist captured when this snapshot was created.
         s['required_accounts'] = prior['required_accounts']
@@ -184,6 +184,8 @@ def apply_action(state, action, data):
             state['income_sources'].append(name)
     elif action == 'income_category_rules':
         state['income_category_rules'] = deepcopy(data['rules'])
+        if 'mortgage_payment_category' in data:
+            state['mortgage_payment_category'] = data['mortgage_payment_category']
     elif action == 'remove_income_source':
         name = str(data['name']).strip()
         if name not in state['income_sources']:
@@ -436,6 +438,7 @@ class Handler(BaseHTTPRequestHandler):
                         sid = hub.fill_draft(state)
                         snapshot = next(s for s in state['snapshots'] if s['id'] == sid)
                         hub.prefill_income(state, snapshot)
+                        hub.prefill_mortgage_interest(state, snapshot)
                         self.server.trading212.apply(snapshot, results)
                         return sid
                     revision,result_id=self.server.store.mutate(data['revision'],'moneyhub_draft',imported_draft)
@@ -477,6 +480,7 @@ class Handler(BaseHTTPRequestHandler):
                     snapshot = next(s for s in state['snapshots'] if s['id'] == sid)
                     self.server.moneyhub.prefill_balances(snapshot)
                     self.server.moneyhub.prefill_income(state, snapshot)
+                    self.server.moneyhub.prefill_mortgage_interest(state, snapshot)
                     self.server.trading212.apply(snapshot, results)
                     return sid
                 revision,result=self.server.store.mutate(data['revision'],reason,imported_new)

@@ -54,6 +54,9 @@ def validate_state(state):
                 or not isinstance(rule.get('description', ''), str)
                 or len(rule.get('description', '')) > 200):
             raise ValueError('Invalid LifeStage income mapping.')
+    mortgage_category = state.get('mortgage_payment_category', '')
+    if not isinstance(mortgage_category, str) or len(mortgage_category) > 200 or (mortgage_category and any(mortgage_category in rule['category_ids'] for rule in rules.values())):
+        raise ValueError('Invalid or conflicting LifeStage mortgage payment category.')
     ids = set()
     for a in state['accounts']:
         if not isinstance(a.get('id'), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', a['id']) or a['id'] in ids:
@@ -117,6 +120,26 @@ def validate_state(state):
 def previous_snapshot(state, snapshot):
     eligible = [s for s in state['snapshots'] if s['status'] == 'final' and s['date'] < snapshot['date']]
     return max(eligible, key=lambda s: s['date']) if eligible else None
+
+
+def mortgage_interest_from_payments(state, snapshot, payments):
+    """Return interest only when all opening/closing mortgage balances are available."""
+    previous = previous_snapshot(state, snapshot)
+    if not previous:
+        return None
+    ids = [a['id'] for a in state['accounts'] if a['type'] == 'Mortgage'
+           and (a['id'] in snapshot['balances'] or a['id'] in previous['balances'])]
+    if not ids:
+        return None
+    principal = Decimal(0)
+    for aid in ids:
+        before = previous['balances'].get(aid, {}).get('amount')
+        after = snapshot['balances'].get(aid, {}).get('amount')
+        if before in (None, '') or after in (None, '') or money(before) > 0 or money(after) > 0:
+            return None
+        principal += money(after) - money(before)
+    result = money(payments) - principal
+    return result if principal >= 0 and result >= 0 else None
 
 
 def new_snapshot(state, day):
