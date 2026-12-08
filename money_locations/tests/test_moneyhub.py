@@ -128,6 +128,21 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.store.export()['moneyhub']['mappings'],[])
         self.assertEqual(self.hub.transactions()['total'],1)
 
+    def test_sync_refreshes_older_categorisations_without_duplicate_transactions(self):
+        earlier=(today()-timedelta(days=120)).isoformat()
+        self.client.txns[0].update(date=earlier,categoryId=22,categoryIdConfirmed=False)
+        self.sync(120)
+        self.client.requests=[]
+        self.client.txns[0].update(categoryId='custom-category',categoryIdConfirmed=True)
+        self.sync(7)
+        self.assertIsNone(self.hub.status()['job']['error'])
+        ranges=[p for path,p in self.client.requests if p]
+        self.assertEqual(ranges[0]['startDate'],earlier)
+        self.assertEqual(self.hub.transactions()['total'],1)
+        item=self.hub.transactions()['items'][0]
+        self.assertEqual(item['category'],'custom-category')
+        self.assertTrue(item['category_confirmed'])
+
     def test_partial_provider_failure_keeps_previous_data(self):
         self.sync()
         before=self.store.export()
