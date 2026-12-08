@@ -10,6 +10,81 @@
     if(!response.ok)throw Error(data.error||'Import request failed');
     return data;
   }
+  const uploadChunkBytes=2*1024*1024;
+  const maxChunkRetries=6;
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  // Ingress can lose a response after the server has durably fsynced a chunk.
+  // Bound each request, then reconcile against the server's recorded offset.
+  async function uploadCall(action,options={}){
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),120000);
+    try{return await call(action,{...options,signal:controller.signal});}
+    finally{clearTimeout(timer);}
+  }
+  const uploadedLabel=(bytes,total)=>
+    (bytes/(1024*1024)).toFixed(1)+' / '+(total/(1024*1024)).toFixed(1)+' MiB ('+Math.floor(bytes*100/total)+'%)';
+  function matchingUpload(upload,size,fingerprint){
+    return upload&&upload.size===size&&upload.fingerprint===fingerprint
+      &&Number.isSafeInteger(upload.received)&&upload.received>=0&&upload.received<=size;
+  }
+  async function sendEncryptedUpload(file,fingerprint){
+    const beginHeaders={'X-WhatsApp-Phone-Import':'1','Content-Type':'application/json'};
+    let upload;
+    try{
+      upload=await uploadCall('begin',{method:'POST',headers:beginHeaders,body:JSON.stringify({size:file.size,fingerprint})});
+    }catch(error){
+      const previous=await uploadCall('status').catch(()=>null);
+      if(!matchingUpload(previous?.upload,file.size,fingerprint))throw error;
+      upload=previous.upload;
+    }
+    if(!matchingUpload(upload,file.size,fingerprint))throw Error('Upload state did not match the selected file. No data was overwritten.');
+    let retries=0;
+    while(upload.received<file.size){
+      const offset=upload.received;
+      const length=Math.min(uploadChunkBytes,file.size-offset);
+      status.textContent='Uploading encrypted backup: '+uploadedLabel(offset,file.size)+'. You can reselect the same file to resume after an interruption.';
+      try{
+        const next=await uploadCall('chunk',{method:'POST',
+          headers:{'X-WhatsApp-Phone-Import':'1','Content-Type':'application/octet-stream',
+            'X-WhatsApp-Upload-Offset':String(offset),
+            'X-WhatsApp-Upload-Fingerprint':fingerprint,
+            'X-WhatsApp-Upload-Length':String(length)},
+          body:file.slice(offset,offset+length)});
+        if(!matchingUpload(next,file.size,fingerprint)||next.received!==offset+length)
+          throw Error('Unexpected upload acknowledgement');
+        upload=next;
+        retries=0;
+      }catch(error){
+        // A lost HTTP response is not proof that the chunk failed to commit.
+        const server=await uploadCall('status').catch(()=>null);
+        const current=server?.upload;
+        if(matchingUpload(current,file.size,fingerprint)){
+          if(current.received>offset){
+            if(current.received>offset+length)throw Error('Upload advanced unexpectedly; reselect the same file to resume safely.');
+            upload=current;
+            retries=0;
+            continue;
+          }
+        }else if(current){
+          throw Error('Another encrypted upload is present. Discard it explicitly if you intend to replace it.');
+        }
+        if(++retries>maxChunkRetries)
+          throw Error('Upload paused at '+uploadedLabel(offset,file.size)+'. '+(error?.message||'Connection lost')+
+            '. Select the same .crypt15 file and press Analyse to resume; the saved bytes and previous preview are retained.');
+        status.textContent='Upload interrupted at '+uploadedLabel(offset,file.size)+
+          '. Reconnecting ('+retries+'/'+maxChunkRetries+')…';
+        await sleep(Math.min(1000*2**(retries-1),10000));
+        // Recheck after a delayed filesystem flush before resending the same offset.
+        const updated=await uploadCall('status').catch(()=>null);
+        if(matchingUpload(updated?.upload,file.size,fingerprint)&&updated.upload.received>offset){
+          upload=updated.upload;
+          retries=0;
+        }
+      }
+    }
+    status.textContent='Encrypted upload complete ('+uploadedLabel(file.size,file.size)+'). Starting local analysis…';
+    return upload;
+  }
   async function refresh(){
     const s=await call('status');const p=s.preview;
     el('prepare').disabled=active||s.busy||s.requested||s.rollbackPresent||!!s.upload||!s.ready||!p?.additional;
@@ -38,17 +113,10 @@
     if(!file||!file.name.endsWith('.crypt15')||!(/^[0-9a-fA-F]{64}$/.test(key)))throw Error('Select a full .crypt15 database and enter its 64-character hex key.');
     if(file.size>16*1024**3)throw Error('File exceeds 16 GiB encrypted upload limit.');
     if(!crypto.subtle)throw Error('Use the trusted HTTPS Home Assistant interface for private imports.');
-    const CHUNK=4*1024*1024;
-    // Sampled fingerprint identifies the selected file for resuming; full
-    // ciphertext authenticity is independently checked during decryption.
+    // Sampled fingerprint permits safe, bounded resumption without hashing the whole file.
     const sample=await new Blob([String(file.size)+':'+file.lastModified,file.slice(0,65536),file.slice(Math.max(0,file.size-65536))]).arrayBuffer();
     const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',sample)),b=>b.toString(16).padStart(2,'0')).join('');
-    const headers={'X-WhatsApp-Phone-Import':'1','Content-Type':'application/json'};
-    let upload=await call('begin',{method:'POST',headers,body:JSON.stringify({size:file.size,fingerprint})});
-    while(upload.received<file.size){
-      status.textContent='Uploading encrypted backup: '+Math.floor(100*upload.received/file.size)+'%. Reselect the same file to resume if interrupted.';
-      upload=await call('chunk',{method:'POST',headers:{'X-WhatsApp-Phone-Import':'1','Content-Type':'application/octet-stream','X-WhatsApp-Upload-Offset':String(upload.received),'X-WhatsApp-Upload-Fingerprint':fingerprint},body:file.slice(upload.received,upload.received+CHUNK)});
-    }
+    await sendEncryptedUpload(file,fingerprint);
     el('key').value='';
     await call('analyze',{method:'POST',headers:{...headers,'X-WhatsApp-Include-New-Chats':el('new-chats').checked?'1':'0','X-WhatsApp-Include-Gaps':el('gaps').checked?'1':'0'},body:JSON.stringify({key})});
     await refresh();
