@@ -333,21 +333,36 @@ function accounts() {
 }
 function incomeCategoryPanel(catalogue) {
   const rules=state.income_category_rules || {};
-  const legacyFilters=Object.values(rules).some(rule=>rule.description);
   const items=catalogue.items || [];
-  return `<section class="panel"><h2>Map LifeStage categories to income</h2>
-  <p class="muted subtle">Choose which income type each LifeStage category belongs to. Every posted GBP receipt in a mapped category contributes to that income type when starting a check-in. Leave non-income categories unmapped. Multiple categories can feed the same income type.</p>
-  ${catalogue.last_sync ? `<p class="muted subtle">Catalogue last checked: ${esc(new Date(catalogue.last_sync).toLocaleString("en-GB"))}</p>` : '<p class="notice">Sync LifeStage to retrieve its category catalogue.</p>'}
+  const byId=new Map(items.map(c=>[c.id,c]));
+  const eligible=items.filter(c=>c.mappable);
+  const groups=new Map();
+  for(const c of eligible) {
+    const group=c.unresolved ? (c.receipt_count ? "Unresolved categories with receipts" : "Other unresolved categories") : c.group || "Other categories";
+    if(!groups.has(group)) groups.set(group,[]);
+    groups.get(group).push(c);
+  }
+  const ordered=[...groups.entries()].sort(([a],[b])=>(a==="Income"?-1:b==="Income"?1:a.localeCompare(b)));
+  const optionsFor=(name)=>{
+    const rule=rules[name];
+    const ids=rule?.category_ids || [];
+    const single=ids.length===1 && !rule.description && eligible.some(c=>c.id===ids[0]);
+    const keep=ids.length && !single;
+    return `<option value="" ${!ids.length?"selected":""}>Manual entry / not mapped</option>${keep?`<option value="__keep_existing__" selected>Keep existing mapping (${esc(ids.map(id=>byId.get(id)?.name || id).join(", "))})</option>`:""}${ordered.map(([group,categories])=>`<optgroup label="${esc(group)}">${categories.map(c=>{
+      const sample=c.unresolved && c.receipt_examples?.length ? " — "+c.receipt_examples.join(" / ") : "";
+      const label=c.name+sample+(c.receipt_count ? " ("+c.receipt_count+" receipts)" : "");
+      return `<option value="${esc(c.id)}" ${single && ids[0]===c.id?"selected":""}>${esc(label)}</option>`;
+    }).join("")}</optgroup>`).join("")}`;
+  };
+  return `<section class="panel"><h2>Income sources</h2>
+  <p class="muted subtle">Choose a LifeStage category for each income source to automatically total its posted GBP receipts at the next check-in. Leave unmapped sources for manual entry. Removing a source preserves recorded history.</p>
+  ${catalogue.last_sync ? `<p class="muted subtle">Categories last checked: ${esc(new Date(catalogue.last_sync).toLocaleString("en-GB"))}</p>` : '<p class="notice">Sync LifeStage to retrieve its categories.</p>'}
   ${Object.values(catalogue.errors || {}).map(w=>`<p class="notice">${esc(w)} Previously retrieved labels are retained.</p>`).join("")}
-  ${catalogue.unresolved_count ? `<p class="notice">${catalogue.unresolved_count} category IDs have no verified name yet. They remain visible rather than being assigned guessed labels.</p>` : ""}
-  ${legacyFilters ? '<p class="notice">Saving this table replaces older description filters with category-only mappings.</p>' : ""}
-  <label>Filter categories<input type="search" id="income-category-search" placeholder="Search name, group or ID"></label>
-  <div class="table-wrap"><table><thead><tr><th>LifeStage category</th><th>Group</th><th>Income type</th></tr></thead><tbody>
-  ${items.map(c=>{
-    const matches=Object.keys(rules).filter(name=>rules[name].category_ids.includes(c.id));
-    return `<tr class="income-category-row" data-category-search="${esc([c.name,c.group,c.id].join(" ").toLowerCase())}"><td>${esc(c.name)}${c.custom ? '<small>Custom</small>' : ''}${matches.length>1 ? '<small>Previously mapped to multiple sources; choose one.</small>' : ''}</td><td>${esc(c.group)}</td><td><select data-income-category="${esc(c.id)}" aria-label="Income type for ${esc(c.name)}"><option value="">Not income / unmapped</option>${state.income_sources.map(name=>`<option value="${esc(name)}" ${matches.length===1 && matches[0]===name ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></td></tr>`;
-  }).join("") || '<tr><td colspan="3">No categories imported yet.</td></tr>'}</tbody></table></div>
-  <p><button id="save-income-rules" ${items.length ? "" : "disabled"}>Save income mappings</button> <a href="#moneyhub">Sync LifeStage</a></p></section>`;
+  ${catalogue.unresolved_count ? `<p class="notice">Some LifeStage categories use numeric IDs without verified names. Their recent receipt descriptions are shown where available. Only select a category if you recognise it; unlinked standard catalogue entries are excluded.</p>` : ""}
+  <div class="table-wrap"><table><thead><tr><th>Income source</th><th>LifeStage category</th><th></th></tr></thead><tbody>
+  ${state.income_sources.map(name=>`<tr><td>${esc(name)}</td><td><select data-income-source="${esc(name)}" aria-label="LifeStage category for ${esc(name)}">${optionsFor(name)}</select></td><td><button class="small" data-remove-source="${esc(name)}" aria-label="Remove ${esc(name)} income source">Remove</button></td></tr>`).join("") || '<tr><td colspan="3">No income sources configured.</td></tr>'}</tbody></table></div>
+  <p><button id="save-income-rules" ${state.income_sources.length?"":"disabled"}>Save income mappings</button> <a href="#moneyhub">Sync LifeStage</a></p>
+  <div class="actions">${input("New source", 'id="source-name"')}<button id="add-source">Add source</button></div></section>`;
 }
 function settings(catalogue={}) {
   return (
@@ -363,7 +378,7 @@ function settings(catalogue={}) {
       )
       .join(
         "",
-      )}</section><section class="panel"><h2>Income sources</h2><p class="muted subtle">Remove a source from future check-ins. Previously recorded income is retained in its original snapshot.</p><div class="income-sources">${state.income_sources.map(name => `<div class="income-source"><span>${esc(name)}</span><button class="small" data-remove-source="${esc(name)}" aria-label="Remove ${esc(name)} income source">Remove</button></div>`).join("") || '<p class="muted">No income sources configured.</p>'}</div><div class="actions">${input("New source", 'id="source-name"')}<button id="add-source">Add source</button></div></section>${incomeCategoryPanel(catalogue)}<section class="panel explanation"><h2>How the figures work</h2><p>Investment growth is the change in account balance after removing contributions, adding back withdrawals, and removing relief and capital adjustments. Cash interest is entered explicitly.</p><p>Mortgage interest reduces investment returns in proportion to closing stocks and P2P balances. Net financial assets include the mortgage as a negative balance while excluding the property value unless you explicitly include home. Savings are inferred from the change in net financial assets less net investment return, tax benefits and exceptional capital changes. Mortgage principal repayment is part of savings.</p><p>Inferred spending is ordinary income less inferred savings. Excluded payments reduce both displayed income and spending equally. Home revaluation is shown separately.</p><p>Historical blanks remain unrecorded. They contribute zero to legacy totals, matching the source spreadsheet. Older returns are estimates where contribution, interest or relief records are incomplete.</p>${state.source_notes.map((n) => `<p class="muted subtle">${esc(n)}</p>`).join("")}</section>`
+      )}</section>${incomeCategoryPanel(catalogue)}<section class="panel explanation"><h2>How the figures work</h2><p>Investment growth is the change in account balance after removing contributions, adding back withdrawals, and removing relief and capital adjustments. Cash interest is entered explicitly.</p><p>Mortgage interest reduces investment returns in proportion to closing stocks and P2P balances. Net financial assets include the mortgage as a negative balance while excluding the property value unless you explicitly include home. Savings are inferred from the change in net financial assets less net investment return, tax benefits and exceptional capital changes. Mortgage principal repayment is part of savings.</p><p>Inferred spending is ordinary income less inferred savings. Excluded payments reduce both displayed income and spending equally. Home revaluation is shown separately.</p><p>Historical blanks remain unrecorded. They contribute zero to legacy totals, matching the source spreadsheet. Older returns are estimates where contribution, interest or relief records are incomplete.</p>${state.source_notes.map((n) => `<p class="muted subtle">${esc(n)}</p>`).join("")}</section>`
   );
 }
 async function saveEdit(finalize = false) {
@@ -472,11 +487,6 @@ async function route() {
       )();
     $("#view").innerHTML = html;
     colourInputs();
-    const categorySearch = $("#income-category-search");
-    if (categorySearch) categorySearch.addEventListener("input", () => {
-      const query=categorySearch.value.trim().toLowerCase();
-      document.querySelectorAll(".income-category-row").forEach(row => {row.hidden=!row.dataset.categorySearch.includes(query);});
-    });
     bindForm();
     if (page === "moneyhub") bindMoneyhub();
   } catch (e) {
@@ -654,13 +664,18 @@ document.addEventListener("click", async (e) => {
         break;
       }
       case "save-income-rules": {
-        const grouped = new Map();
-        for (const field of document.querySelectorAll("[data-income-category]")) {
+        const rules = Object.create(null);
+        const assigned = new Set();
+        for (const field of document.querySelectorAll("[data-income-source]")) {
           if (!field.value) continue;
-          if (!grouped.has(field.value)) grouped.set(field.value,{category_ids:[],description:""});
-          grouped.get(field.value).category_ids.push(field.dataset.incomeCategory);
+          const name=field.dataset.incomeSource;
+          const rule=field.value==="__keep_existing__" ? state.income_category_rules[name] : {category_ids:[field.value],description:""};
+          for(const id of rule.category_ids) {
+            if(assigned.has(id)) throw Error("A LifeStage category can only be assigned to one income source.");
+            assigned.add(id);
+          }
+          rules[name]=rule;
         }
-        const rules = Object.fromEntries(grouped);
         await action("income_category_rules", { rules });
         await route();
         break;
