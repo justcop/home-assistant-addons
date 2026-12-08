@@ -276,7 +276,7 @@ function editForm(s) {
         ? `Activity since ${day(prev.date)}. Drafts save automatically.`
         : "Your opening snapshot establishes the baseline.",
     ) +
-    `<form id="snapshot-form"><section class="panel"><div class="form-grid">${input("Snapshot date", `type="date" data-root="date" ${s.status === "final" || s.trading212 || s.lifestage_income ? "disabled" : ""}`, s.date)}<label>Record status<input disabled value="${s.status === "final" ? "Final snapshot · edits require Save changes" : "Draft · saved automatically"}"></label></div></section><section class="panel"><div class="section-row"><div><h2>1. Account balances</h2><p class="muted subtle">Enter a current figure or explicitly confirm an unchanged balance.</p></div></div>${state.accounts
+    `<form id="snapshot-form"><section class="panel"><div class="form-grid">${input("Snapshot date", `type="date" data-root="date" ${s.status === "final" || s.trading212 || s.lifestage_income || s.lifestage_mortgage ? "disabled" : ""}`, s.date)}<label>Record status<input disabled value="${s.status === "final" ? "Final snapshot · edits require Save changes" : "Draft · saved automatically"}"></label></div></section><section class="panel"><div class="section-row"><div><h2>1. Account balances</h2><p class="muted subtle">Enter a current figure or explicitly confirm an unchanged balance.</p></div></div>${state.accounts
       .filter((a) => a.id in s.balances || s.required_accounts.includes(a.id))
       .sort((a, b) => {
         const value = x => {
@@ -316,7 +316,7 @@ function editForm(s) {
       })
       .join(
         "",
-      )}</section>${trading212Review(s)}<section class="panel"><h2>2. Income received</h2>${s.lifestage_income ? `<p class="muted subtle">LifeStage suggestions · ${esc(s.lifestage_income.period_start)} to ${esc(s.lifestage_income.period_end)} · ${esc(s.lifestage_income.last_sync || "Not synced")}</p>${Object.entries(s.lifestage_income.counts || {}).map(([name,count])=>`<p class="muted subtle">${esc(name)}: ${esc(count)} imported receipt(s)</p>`).join("")}${(s.lifestage_income.warnings || []).map(w=>`<p class="notice">${esc(w)}</p>`).join("")}` : ""}<p class="muted subtle">Net income received during this period, excluding pension tax refunds or an identified pension benefit in your tax code.</p><div class="form-grid">${[...new Set([...state.income_sources, ...Object.keys(s.income)])].map((k) => input(esc(k), `type="number" step="0.01" data-income="${esc(k)}"`, s.income[k])).join("")}</div></section><section class="panel"><h2>3. Adjustments</h2><div class="form-grid">${input("Mortgage interest cost", 'type="number" min="0" step="0.01" data-root="mortgage_interest"', s.mortgage_interest, "Enter a positive cost. Allocated across stocks and P2P, excluded from spending.")}${input("Additional pension tax benefit received", 'type="number" min="0" step="0.01" data-root="pension_refund"', s.pension_refund, "HMRC refund or identified tax-code benefit. Exclude this amount from ordinary income above.")}${input("Excluded payments", 'type="number" min="0" step="0.01" data-root="excluded_payments"', s.excluded_payments, "Reduces income and spending equally, for example a separate NHS pension payment.")}${input("Other overall capital change (+/−)", 'type="number" step="0.01" data-root="capital_change"', s.capital_change, "Gifts or adjustments not already entered against an account. Do not enter ordinary transfers.")}</div><details class="flows"><summary>Help calculate mortgage interest</summary><p class="subtle">For a straightforward repayment period with no new borrowing or fees: payments minus reduction in mortgage debt.</p><div class="actions">${input("Total mortgage payments", 'type="number" min="0" step="0.01" id="mortgage-payments"')}<button type="button" id="calculate-interest">Calculate</button></div></details><p class="notice">Record SIPP top-ups against the SIPP account above, once they first enter its tracked balance. If the displayed balance already includes pending relief, do not record it again on settlement. Expected relief outside your balance is not included.</p></section>${s.legacy ? `<section class="panel"><h2>Imported category contributions</h2><p class="muted">These historical figures take precedence over account-level contributions for this period. Correct them here if needed.</p><div class="form-grid">${["Stocks", "P2P", "Crypto"].map((g) => input(g + " net contribution", `type="number" step="0.01" data-legacy="${g}"`, s.legacy.group_contributions[g])).join("")}${input("Cash interest", 'type="number" step="0.01" min="0" data-legacy-cash="1"', s.legacy.cash_interest)}</div><p class="subtle muted">Original transfer adjustment retained for reference: ${gbp(Number(s.legacy.transfer_adjustment || 0))}. It is not automatically classified as income or growth.</p></section>` : ""}<section class="panel"><h2>Notes and review</h2><label>Period notes<textarea data-root="notes">${esc(s.notes)}</textarea></label><label class="checkline"><input type="checkbox" data-root="activity_complete" ${s.activity_complete ? "checked" : ""}>I have included all income, contributions, withdrawals, interest, relief and adjustments. Blank activity fields mean zero.</label><div id="preview"></div></section><div class="sticky-actions"><button type="button" id="preview-button">Review period</button>${s.status === "draft" ? '<button type="button" id="save-draft">Save draft</button>' : ""}<button type="button" class="primary" id="finalize">${s.status === "final" ? "Save changes" : "Finalise snapshot"}</button>${s.status === "draft" ? '<button type="button" id="delete-draft">Discard draft</button>' : ""}<span class="muted subtle" id="form-status"></span></div></form>`
+      )}</section>${trading212Review(s)}<section class="panel"><h2>2. Income received</h2>${s.lifestage_income ? `<p class="muted subtle">LifeStage suggestions · ${esc(s.lifestage_income.period_start)} to ${esc(s.lifestage_income.period_end)} · ${esc(s.lifestage_income.last_sync || "Not synced")}</p>${Object.entries(s.lifestage_income.counts || {}).map(([name,count])=>`<p class="muted subtle">${esc(name)}: ${esc(count)} imported receipt(s)</p>`).join("")}${(s.lifestage_income.warnings || []).map(w=>`<p class="notice">${esc(w)}</p>`).join("")}` : ""}<p class="muted subtle">Net income received during this period, excluding pension tax refunds or an identified pension benefit in your tax code.</p><div class="form-grid">${[...new Set([...state.income_sources, ...Object.keys(s.income)])].map((k) => input(esc(k), `type="number" step="0.01" data-income="${esc(k)}"`, s.income[k])).join("")}</div></section><section class="panel"><h2>3. Adjustments</h2><div class="form-grid">${input("Mortgage interest cost", 'type="number" min="0" step="0.01" data-root="mortgage_interest"', s.mortgage_interest, "Enter a positive cost. Allocated across stocks and P2P, excluded from spending.")}${input("Additional pension tax benefit received", 'type="number" min="0" step="0.01" data-root="pension_refund"', s.pension_refund, "HMRC refund or identified tax-code benefit. Exclude this amount from ordinary income above.")}${input("Excluded payments", 'type="number" min="0" step="0.01" data-root="excluded_payments"', s.excluded_payments, "Reduces income and spending equally, for example a separate NHS pension payment.")}${input("Other overall capital change (+/−)", 'type="number" step="0.01" data-root="capital_change"', s.capital_change, "Gifts or adjustments not already entered against an account. Do not enter ordinary transfers.")}</div>${s.lifestage_mortgage ? `<p class="muted subtle">LifeStage mortgage repayments: ${s.lifestage_mortgage.payments != null ? gbp(Number(s.lifestage_mortgage.payments)) + " (" + s.lifestage_mortgage.count + " payments)" : "Not available"} · ${esc(s.lifestage_mortgage.period_start)} to ${esc(s.lifestage_mortgage.period_end)}. Review payments and balance dates; edit interest to override.</p>${(s.lifestage_mortgage.warnings || []).map(w=>`<p class="notice">${esc(w)}</p>`).join("")}` : ""}<details class="flows"><summary>Help calculate mortgage interest</summary><p class="subtle">For a straightforward repayment period with no new borrowing or fees: payments minus reduction in mortgage debt.</p><div class="actions">${input("Total mortgage payments", 'type="number" min="0" step="0.01" id="mortgage-payments"', s.lifestage_mortgage?.payments ?? "")}<button type="button" id="calculate-interest">Calculate</button></div></details><p class="notice">Record SIPP top-ups against the SIPP account above, once they first enter its tracked balance. If the displayed balance already includes pending relief, do not record it again on settlement. Expected relief outside your balance is not included.</p></section>${s.legacy ? `<section class="panel"><h2>Imported category contributions</h2><p class="muted">These historical figures take precedence over account-level contributions for this period. Correct them here if needed.</p><div class="form-grid">${["Stocks", "P2P", "Crypto"].map((g) => input(g + " net contribution", `type="number" step="0.01" data-legacy="${g}"`, s.legacy.group_contributions[g])).join("")}${input("Cash interest", 'type="number" step="0.01" min="0" data-legacy-cash="1"', s.legacy.cash_interest)}</div><p class="subtle muted">Original transfer adjustment retained for reference: ${gbp(Number(s.legacy.transfer_adjustment || 0))}. It is not automatically classified as income or growth.</p></section>` : ""}<section class="panel"><h2>Notes and review</h2><label>Period notes<textarea data-root="notes">${esc(s.notes)}</textarea></label><label class="checkline"><input type="checkbox" data-root="activity_complete" ${s.activity_complete ? "checked" : ""}>I have included all income, contributions, withdrawals, interest, relief and adjustments. Blank activity fields mean zero.</label><div id="preview"></div></section><div class="sticky-actions"><button type="button" id="preview-button">Review period</button>${s.status === "draft" ? '<button type="button" id="save-draft">Save draft</button>' : ""}<button type="button" class="primary" id="finalize">${s.status === "final" ? "Save changes" : "Finalise snapshot"}</button>${s.status === "draft" ? '<button type="button" id="delete-draft">Discard draft</button>' : ""}<span class="muted subtle" id="form-status"></span></div></form>`
   );
 }
 function accounts() {
@@ -343,8 +343,8 @@ function incomeCategoryPanel(catalogue) {
     groups.get(group).push(c);
   }
   const ordered=[...groups.entries()].sort(([a],[b])=>(a==="Income"?-1:b==="Income"?1:a.localeCompare(b)));
-  const optionsFor=(name)=>{
-    const rule=rules[name];
+  const optionsFor=(name, override)=>{
+    const rule=override || rules[name];
     const ids=rule?.category_ids || [];
     const single=ids.length===1 && !rule.description && eligible.some(c=>c.id===ids[0]);
     const keep=ids.length && !single;
@@ -361,7 +361,8 @@ function incomeCategoryPanel(catalogue) {
   ${catalogue.unresolved_count ? `<p class="notice">Some LifeStage categories use numeric IDs without verified names. Their recent receipt descriptions are shown where available. Only select a category if you recognise it; unlinked standard catalogue entries are excluded.</p>` : ""}
   <div class="table-wrap"><table><thead><tr><th>Income source</th><th>LifeStage category</th><th></th></tr></thead><tbody>
   ${state.income_sources.map(name=>`<tr><td>${esc(name)}</td><td><select data-income-source="${esc(name)}" aria-label="LifeStage category for ${esc(name)}">${optionsFor(name)}</select></td><td><button class="small" data-remove-source="${esc(name)}" aria-label="Remove ${esc(name)} income source">Remove</button></td></tr>`).join("") || '<tr><td colspan="3">No income sources configured.</td></tr>'}</tbody></table></div>
-  <p><button id="save-income-rules" ${state.income_sources.length?"":"disabled"}>Save income mappings</button> <a href="#moneyhub">Sync LifeStage</a></p>
+  <label>Mortgage repayments<select id="mortgage-payment-category">${optionsFor("", {category_ids:state.mortgage_payment_category ? [state.mortgage_payment_category] : [],description:""})}</select><small>Choose the category used for outgoing mortgage repayments, not mortgage interest alone.</small></label>
+  <p><button id="save-income-rules">Save LifeStage mappings</button> <a href="#moneyhub">Sync LifeStage</a></p>
   <div class="actions">${input("New source", 'id="source-name"')}<button id="add-source">Add source</button></div></section>`;
 }
 function settings(catalogue={}) {
@@ -420,6 +421,22 @@ function markDirty() {
   if (editing.status === "draft")
     timer = setTimeout(() => saveEdit().catch(() => {}), 900);
 }
+function updateMortgageSuggestion() {
+  const d=editing.lifestage_mortgage;
+  if (editing.status !== "draft" || !d?.auto || d.payments == null) return;
+  const prior=state.snapshots.filter(s=>s.status==="final" && s.date<editing.date).sort((a,b)=>a.date.localeCompare(b.date)).at(-1);
+  if (!prior) return;
+  const ids=state.accounts.filter(a=>a.type==="Mortgage" && (a.id in editing.balances || a.id in prior.balances)).map(a=>a.id);
+  let principal=0, valid=ids.length>0;
+  for(const id of ids) {
+    const before=prior.balances[id]?.amount, after=editing.balances[id]?.amount;
+    if(before==null || before==="" || after==null || after==="" || Number(before)>0 || Number(after)>0) { valid=false; break; }
+    principal+=Math.round(Number(after)*100)-Math.round(Number(before)*100);
+  }
+  const interest=Math.round(Number(d.payments)*100)-principal;
+  editing.mortgage_interest=valid && principal>=0 && interest>=0 ? (interest/100).toFixed(2) : "";
+  $('[data-root="mortgage_interest"]').value=editing.mortgage_interest;
+}
 function bindForm() {
   const form = $("#snapshot-form");
   if (!form) return;
@@ -431,12 +448,14 @@ function bindForm() {
       b[el.dataset.field] = el.value;
       if (el.dataset.field === "amount") {
         b.confirmed = el.value !== "";
+        if(state.accounts.some(a=>a.id===el.dataset.account && a.type==="Mortgage")) updateMortgageSuggestion();
         $("#confirmed-" + el.dataset.account).textContent = b.confirmed
           ? "✓ Confirmed"
           : "Needs confirmation";
       }
     } else if (el.dataset.root) {
       editing[el.dataset.root] = el.type === "checkbox" ? el.checked : el.value;
+      if(el.dataset.root==="mortgage_interest" && editing.lifestage_mortgage) editing.lifestage_mortgage.auto=false;
     } else if (el.dataset.income) {
       editing.income[el.dataset.income] = el.value;
     } else if (el.dataset.legacy) {
@@ -639,6 +658,7 @@ document.addEventListener("click", async (e) => {
           throw Error(
             "Calculated interest is negative. Check payments, balances, borrowing and fees.",
           );
+        if(editing.lifestage_mortgage) editing.lifestage_mortgage.auto=false;
         editing.mortgage_interest = interest.toFixed(2);
         $('[data-root="mortgage_interest"]').value = editing.mortgage_interest;
         colourInputs();
@@ -676,7 +696,10 @@ document.addEventListener("click", async (e) => {
           }
           rules[name]=rule;
         }
-        await action("income_category_rules", { rules });
+        const choice=$("#mortgage-payment-category").value;
+        const mortgage_payment_category=choice==="__keep_existing__" ? state.mortgage_payment_category : choice;
+        if(assigned.has(mortgage_payment_category)) throw Error("Mortgage repayments cannot also be mapped as income.");
+        await action("income_category_rules", { rules, mortgage_payment_category });
         await route();
         break;
       }
