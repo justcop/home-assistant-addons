@@ -224,7 +224,12 @@ export async function appendPhoneChunk(storage,req,offset,fingerprint){
   if(!u||u.fingerprint!==fingerprint||offset!==u.received||offset>=u.size)throw Error('Upload offset does not match; refresh and resume');
   busy.add(storage);
   try{
-    const expected=Math.min(CHUNK,u.size-offset);
+    // New clients may send smaller chunks to stay below ingress/proxy limits.
+    // Old clients omit this header and retain the original 4 MiB protocol.
+    const declared=req.headers?.['x-whatsapp-upload-length'];
+    const expected=declared===undefined?Math.min(CHUNK,u.size-offset):Number(declared);
+    if(!Number.isSafeInteger(expected)||expected<1||expected>CHUNK||expected>u.size-offset)
+      throw Error('Invalid upload chunk length');
     const data=await readImportBody(req,expected);
     if(data.length!==expected)throw Error('Incomplete upload chunk; retry');
     if(freeBytes(storage)<GiB+data.length)throw Error('External disk reserve reached');
