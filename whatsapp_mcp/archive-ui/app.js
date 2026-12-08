@@ -39,7 +39,6 @@ function view(name) {
   $('messages-view').classList.toggle('hidden', name !== 'messages');
   $('search-view').classList.toggle('hidden', name !== 'search');
   $('backup-view').classList.toggle('hidden', name !== 'backup');
-  $('backfill-view').classList.toggle('hidden', name !== 'backfill');
   $('read-only-pill').classList.toggle('hidden', name === 'backup');
 }
 function setHeading(title, description) {
@@ -518,86 +517,6 @@ setInterval(async () => {
   }
   await refreshCloudBackup();
 }, 7000);
-
-async function showBackfill() {
-  setHeading('History recovery', 'Resumable background retrieval from WhatsApp');
-  view('backfill');
-  $('shell').classList.add('chat-open');
-  await updateBackfill();
-}
-async function updateBackfill() {
-  if (state.view !== 'backfill') return;
-  try {
-    const result = await get('api/archive/backfill', { view: $('backfill-filter').value });
-    if (result.state === 'not_started') {
-      $('backfill-summary').textContent = 'No history recovery has started yet.';
-      $('backfill-chats').replaceChildren();
-      return;
-    }
-    const phases = result.phases || {};
-    const summary = (result.state === 'running' ? 'Running' : 'Paused') +
-      ' · ' + result.requests + ' requests (' + result.requestsToday +
-      '/' + result.dailyLimit + ' today) · ' + result.conversations + ' conversations' +
-      ' · ' + (phases.stalled || 0) + ' stalled' +
-      ' · ' + (phases.no_anchor || 0) + ' without a usable starting message';
-    $('backfill-summary').textContent = summary;
-    const list = $('backfill-chats');
-    list.replaceChildren();
-    for (const chat of result.recent || []) {
-      // Red means no progress is possible without further investigation.
-      // Yellow means in progress or awaiting a retry. Green is provisional:
-      // WhatsApp hasn't certified that the conversation is fully recovered.
-      const severity = chat.phase === 'likely_complete' ? 'green' :
-        (chat.phase === 'stalled' || chat.phase === 'no_anchor') ? 'red' : 'yellow';
-      const item = el('div','backfill-item backfill-' + severity);
-      const heading = el('strong','',chat.name);
-      const phaseLabel = chat.phase === 'likely_complete' ? 'Probably complete (empty follow-up)' :
-        chat.phase === 'retry' ? 'Awaiting another attempt' :
-        chat.phase === 'no_anchor' ? 'No usable starting message' :
-        chat.phase === 'stalled' ? 'Stalled — needs attention' :
-        chat.phase === 'recheck_requested' ? 'Recheck requested' :
-        chat.phase === 'requesting' ? 'Fetching older messages' : 'Queued';
-      const status = el('span','backfill-status',phaseLabel);
-      const total = chat.archivedMessages == null ? 'Count unavailable' :
-        Number(chat.archivedMessages).toLocaleString() + ' messages archived';
-      const detail = el('p','',total + ' · ' + chat.requests + ' history requests' +
-        ' · approx. ' + chat.importedEstimate + ' messages received during backfill' +
-        (chat.oldestTimestamp ? ' · oldest ' +
-          stamp(chat.oldestTimestamp, {day:'numeric',month:'short',year:'numeric'}) : ''));
-      item.append(heading,status,detail);
-      if (chat.phase === 'likely_complete' || chat.phase === 'stalled') {
-        const button = el('button','backfill-recheck',chat.phase === 'stalled' ? 'Retry stalled conversation' : 'Not complete — keep searching');
-        button.type = 'button';
-        button.addEventListener('click',async () => {
-          button.disabled = true;
-          button.textContent = 'Requesting recheck…';
-          try {
-            const response = await fetch('api/archive/backfill/recheck',{
-              method:'POST',cache:'no-store',
-              headers:{'Content-Type':'application/json','X-WhatsApp-Backfill-Action':'1'},
-              body:JSON.stringify({action:'recheck',chatId:chat.id})
-            });
-            if (!response.ok) throw new Error('Unable to request further history (' + response.status + ')');
-            button.textContent = 'Recheck queued';
-            await updateBackfill();
-          } catch(error) {
-            button.textContent = 'Retry recheck';
-            button.disabled = false;
-            $('backfill-summary').textContent = error.message;
-          }
-        });
-        item.append(button);
-      }
-      list.append(item);
-    }
-    if (!list.childElementCount) list.append(el('p','placeholder','No conversations processed yet.'));
-  } catch(err) {
-    $('backfill-summary').textContent = err.message;
-  }
-}
-$('show-backfill').addEventListener('click',showBackfill);
-$('backfill-filter').addEventListener('change',updateBackfill);
-setInterval(updateBackfill, 15_000);
 
 $('tab-direct').addEventListener('click', () => setChatType('direct'));
 $('tab-groups').addEventListener('click', () => setChatType('groups'));

@@ -30,7 +30,6 @@
       <footer class="sidebar-footer">
         <span id="storage-status">Checking storage…</span>
         <div class="sidebar-footer-actions">
-          <button id="show-backfill" type="button" class="settings-link" title="History recovery status">↺ History sync</button>
           <button id="show-backup" type="button" class="settings-link" title="Cloud backup settings and recovery" aria-label="Cloud backup settings and recovery">⚙ Settings</button>
         </div>
         <span id="connection-status" role="status" aria-live="polite">Checking WhatsApp connection…</span></footer>
@@ -85,27 +84,9 @@
         <div id="messages" class="messages" aria-live="polite"></div>
         <p id="message-status" class="message-status"></p>
       </div>
-      <div id="backfill-view" class="backup-view hidden">
-        <div class="search-intro">
-          <h3>Recovering older messages</h3>
-          <p>WhatsApp is queried gradually for older messages. Existing conversations and read states are preserved. The process resumes after restarts, and is paced one request at a time, with a 2,000-request/day operational safety ceiling (not a WhatsApp limit).</p>
-        </div>
-        <p id="backfill-summary" class="backup-status" role="status">Loading history recovery progress…</p>
-        <section class="backup-card">
-          <h3>Conversation progress</h3>
-          <label class="backfill-filter-label" for="backfill-filter">Show
-            <select id="backfill-filter">
-              <option value="recent">Recently processed</option>
-              <option value="probably_complete">All probably complete</option>
-            </select>
-          </label>
-          <p>Imported counts are estimates and can include duplicates. Short replies trigger another history request, not completion. Only a matched empty follow-up can suggest that no older messages remain. WhatsApp does not provide definitive per-thread completion; an unanswered request is never considered empty. The total for each conversation counts visible messages currently stored in this archive (not necessarily the full phone history). Use “Not complete — keep searching” to reopen a probably complete conversation. Stalled conversations need further investigation, not automatic deletion.</p>
-          <div id="backfill-chats" class="backfill-list"><p class="placeholder">Loading…</p></div>
-        </section>
-      </div>
       <div id="backup-view" class="backup-view hidden">
-        <div class="search-intro"><h3>Encrypted cloud backup</h3>
-          <p>Independent of Home Assistant backups. One verified Google Drive copy is retained, with the previous copy deleted only after a successful replacement.</p>
+        <div class="search-intro"><h3>Connection, settings &amp; backups</h3>
+          <p>Incoming and outgoing messages are archived automatically while connected, with normal WhatsApp catch-up after reconnection. Historical backfill is disabled. Cloud backup is independent of Home Assistant backups and keeps one verified Google Drive copy.</p>
         </div>
         <p id="backup-feedback" class="backup-feedback" role="alert" aria-live="polite"></p>
         <p id="backup-state" class="backup-status" role="status">Checking backup configuration…</p>
@@ -116,24 +97,7 @@
           <button id="pairing-repair" type="button" class="backup-button">Re-pair this add-on</button>
           <p id="settings-pairing-feedback" role="status" aria-live="polite"></p>
         </section>
-        <section class="backup-card">
-          <h3>Import phone history (Android)</h3>
-          <p>Use a fresh full msgstore.db.crypt15 backup and its 64-character encryption key. Decryption takes place on this Home Assistant server. You can include missing messages within existing conversations and phone-only conversations. Known deletions are still blocked. Re-analysis retains the previous preview until a new candidate passes validation. Media files are not copied. Encrypted uploads up to 16 GiB are resumable, subject to available external storage.</p>
-          <p><strong>Preferred: copy the encrypted backup directly onto Home Assistant.</strong> Place <code>msgstore.db.crypt15</code> directly in <code>/media/storage/</code> (or in <code>/media/storage/whatsapp-phone-import-inbox/</code>). If starting a new transfer, copy as <code>msgstore.db.crypt15.part</code> and rename it once the transfer completes. An already-running copy to the final filename can finish without interruption. The app checks the folder automatically; it waits for the final file to remain unchanged for 90 seconds before enabling analysis. No browser upload is needed.</p>
-          <p id="phone-import-local-status" role="status" aria-live="polite">Checking Home Assistant import folder…</p>
-          <label>WhatsApp backup key (enter only when the file is ready) <input id="phone-import-key" type="password" autocomplete="off" spellcheck="false"></label>
-          <button id="phone-import-local-analyze" type="button" disabled>Analyse database from Home Assistant folder</button>
-          <details><summary>Alternative: upload the encrypted file from this browser</summary>
-            <label>Encrypted database <input id="phone-import-file" type="file" accept=".crypt15"></label>
-            <button id="phone-import-analyze" type="button">Upload and analyse in browser</button>
-          </details>
-          <label><input id="phone-import-new-chats" type="checkbox"> Include phone-only conversations with stable phone/group IDs (may create a separate conversation if an old identity cannot be matched)</label>
-          <label><input id="phone-import-gaps" type="checkbox"> Include missing messages within existing date ranges (use a fresh phone backup; deletions not observed by the archive cannot be verified)</label>
-          <p id="phone-import-status" role="status" aria-live="polite"></p>
-          <button id="phone-import-prepare" type="button" disabled>Approve staged import</button>
-          <button id="phone-import-cancel" type="button" disabled>Discard preview</button>
-          <button id="phone-import-finalise" type="button" disabled>Finalise verified import</button>
-        </section>
+
         <section class="backup-card">
           <h3>1. Connect Google Drive</h3>
           <p>Create a Google OAuth client of type <strong>TVs and Limited Input devices</strong> in your Google Cloud project, enable the Google Drive API, and paste its client ID and secret below. The app requests only <code>drive.file</code> access for files it creates, separate from your general HA backup add-on.</p>
@@ -178,6 +142,28 @@
           </div>
           <p class="backup-warning">There may briefly be two copies while a new backup uploads. Old cloud-provider trash, version history or internal snapshots may persist outside this app's control. Local media/attachments and WhatsApp login credentials are not in this database-only backup.</p>
         </section>
+        <details id="advanced-phone-import" class="backup-card advanced-import">
+          <summary>Advanced tools · Android database import</summary>
+          <p class="backup-field-note">Only needed if restoring history from an encrypted Android backup or verifying an earlier import. Normal message syncing happens automatically.</p>
+        <div class="advanced-import-body">
+          <h3>Import phone history (Android)</h3>
+          <p>Use a fresh full msgstore.db.crypt15 backup and its 64-character encryption key. Decryption takes place on this Home Assistant server. You can include missing messages within existing conversations and phone-only conversations. Known deletions are still blocked. Re-analysis retains the previous preview until a new candidate passes validation. Media files are not copied. Encrypted uploads up to 16 GiB are resumable, subject to available external storage.</p>
+          <p><strong>Preferred: copy the encrypted backup directly onto Home Assistant.</strong> Place <code>msgstore.db.crypt15</code> directly in <code>/media/storage/</code> (or in <code>/media/storage/whatsapp-phone-import-inbox/</code>). If starting a new transfer, copy as <code>msgstore.db.crypt15.part</code> and rename it once the transfer completes. An already-running copy to the final filename can finish without interruption. The app checks the folder automatically; it waits for the final file to remain unchanged for 90 seconds before enabling analysis. No browser upload is needed.</p>
+          <p id="phone-import-local-status" role="status" aria-live="polite">Checking Home Assistant import folder…</p>
+          <label>WhatsApp backup key (enter only when the file is ready) <input id="phone-import-key" type="password" autocomplete="off" spellcheck="false"></label>
+          <button id="phone-import-local-analyze" type="button" disabled>Analyse database from Home Assistant folder</button>
+          <details><summary>Alternative: upload the encrypted file from this browser</summary>
+            <label>Encrypted database <input id="phone-import-file" type="file" accept=".crypt15"></label>
+            <button id="phone-import-analyze" type="button">Upload and analyse in browser</button>
+          </details>
+          <label><input id="phone-import-new-chats" type="checkbox"> Include phone-only conversations with stable phone/group IDs (may create a separate conversation if an old identity cannot be matched)</label>
+          <label><input id="phone-import-gaps" type="checkbox"> Include missing messages within existing date ranges (use a fresh phone backup; deletions not observed by the archive cannot be verified)</label>
+          <p id="phone-import-status" role="status" aria-live="polite"></p>
+          <button id="phone-import-prepare" type="button" disabled>Approve staged import</button>
+          <button id="phone-import-cancel" type="button" disabled>Discard preview</button>
+          <button id="phone-import-finalise" type="button" disabled>Finalise verified import</button>
+        </div>
+        </details>
 
       </div>
       <div id="search-view" class="search-view hidden">
@@ -209,7 +195,6 @@
       </div>
     </main>
   </div>
-<script defer src="history-recovery-ui.js"></script>
 <script defer src="pairing-state-ui.js"></script>
 </body>
 </html>

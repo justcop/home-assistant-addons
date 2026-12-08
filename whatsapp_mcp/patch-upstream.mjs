@@ -143,47 +143,9 @@ console.log('Pinned upstream patched with sender-aware revocations and Delete-fo
 
 
 
-// Extended history experiment: use the upstream-approved Chrome client label
-// for initial pairing (Desktop is rejected by pairing-code IQ on this pinned
-// Baileys version), but advertise Desktop on already-authenticated sessions.
-// Never delete/re-create auth keys or mutate the existing SQLite archive.
-const connectionFile = '/src/packages/api/src/whatsapp/connection.ts';
-let connection = fs.readFileSync(connectionFile, 'utf8');
-function patchConnection(before, after) {
-  const at = connection.indexOf(before);
-  if (at < 0 || connection.indexOf(before, at + 1) !== -1) {
-    throw new Error('Extended history patch anchor missing or ambiguous');
-  }
-  connection = connection.slice(0, at) + after + connection.slice(at + before.length);
-}
-// Preserve the known-good Chrome browser identity for existing sessions.
-// The Desktop profile repeatedly terminated the live WhatsApp connection.
-// Enabling full-history negotiation separately is safe to test without re-pairing.
-patchConnection(
-  'syncFullHistory: false,',
-  'syncFullHistory: true,'
-);
-fs.writeFileSync(connectionFile, connection);
-console.log('Extended history requested for authenticated sessions; initial pairing remains Chrome.');
-
-// Persistent, rate-limited on-demand history. Keep it out of the public REST
-// and MCP surfaces, and fail the image build if upstream bootstrap shifts.
-const mainPath = '/src/packages/api/src/main.ts';
-let mainSource = fs.readFileSync(mainPath, 'utf8');
-const historyImportAnchor = 'import { makeSender } from "./whatsapp/send.js";';
-const historyStartAnchor = '  live = conn;\n';
-if (mainSource.split(historyImportAnchor).length !== 2 || mainSource.split(historyStartAnchor).length !== 2) {
-  throw new Error('History backfill bootstrap anchors changed');
-}
-mainSource = mainSource.replace(historyImportAnchor,
-  historyImportAnchor + '\nimport { startResumableHistoryBackfill } from "./history-backfill.js";');
-mainSource = mainSource.replace(historyStartAnchor,
-  historyStartAnchor + '\n  if (process.env[\"WHATSAPP_HISTORY_BACKFILL\"] === "1") {\n' +
-  '    startResumableHistoryBackfill({ conn, chats, messages, dataDir: config.dataDir, logger });\n' +
-  '  }\n');
-fs.writeFileSync(mainPath, mainSource);
-fs.copyFileSync('/src/history-backfill.ts', '/src/packages/api/src/history-backfill.ts');
-console.log('Resumable history worker included; requires explicit opt-in environment flag.');
+// Keep the pinned upstream's standard Chrome identity and
+// syncFullHistory:false. WhatsApp's normal live/reconnect sync stays enabled;
+// no per-chat historical request worker or FULL-history override is installed.
 
 // Privacy-safe read-state diagnostics: count only server read-zero updates,
 // without logging message data, group/contact IDs or chat names. These do not
@@ -214,56 +176,17 @@ fs.writeFileSync(ingestFile, ingest);
 console.log('Privacy-safe read-state diagnostics and on-demand unread protection included.');
 
 
-// Production integration of the trial's verified FULL-history acceptance,
-// aggregate-only import instrumentation and deleted-text replay safeguard.
-// Make changes in source before pnpm builds, rather than patching shipped JS.
+// Keep the deletion replay safeguard independent of any historical-import
+// feature. A WhatsApp reconnect/replay must never resurrect revoked text.
 function replaceUniqueSource(file,before,after,label) {
   const source=fs.readFileSync(file,'utf8');
   const at=source.indexOf(before);
-  if(at<0 || source.indexOf(before,at+1)!==-1)throw Error('History port anchor changed: '+label);
+  if(at<0 || source.indexOf(before,at+1)!==-1)throw Error('Privacy patch anchor changed: '+label);
   fs.writeFileSync(file,source.slice(0,at)+after+source.slice(at+before.length));
 }
-replaceUniqueSource('/src/packages/api/src/whatsapp/connection.ts',
-  'syncFullHistory: true,',
-  'syncFullHistory: true,\n        shouldSyncHistoryMessage: () => true,',
-  'FULL notifications accepted');
-fs.copyFileSync('/src/history-observer.ts','/src/packages/api/src/whatsapp/history-observer.ts');
-replaceUniqueSource(ingestFile,
-  'import type { Logger } from "pino";',
-  'import type { Logger } from "pino";\nimport { observeHistoryBatch } from "./history-observer.js";',
-  'import history observer');
-replaceUniqueSource(ingestFile,
-  '  const { db, chats, contacts, messages, reactions, logger, selfId } = deps;',
-  [
-    '  const { db, chats, contacts, messages, reactions, logger, selfId } = deps;',
-    '  let historyBatchCounters: { inserted:number; existing:number } | null = null;',
-    '  const countedUpsert = (record: Parameters<typeof messages.upsert>[0]): boolean => {',
-    '    const inserted=messages.upsert(record);',
-    '    if(historyBatchCounters) {',
-    '      if(inserted) historyBatchCounters.inserted++;',
-    '      else historyBatchCounters.existing++;',
-    '    }',
-    '    return inserted;',
-    '  };'
-  ].join('\n'),
-  'history upsert counter');
-replaceUniqueSource(ingestFile,
-  'const inserted = messages.upsert({',
-  'const inserted = countedUpsert({',
-  'count new and existing message keys');
-replaceUniqueSource(ingestFile,
-  'applyHistory(h);',
-  [
-    'const beforeHistoryRows=messages.count();',
-    '        const counters={inserted:0,existing:0};',
-    '        historyBatchCounters=counters;',
-    '        try {applyHistory(h);} finally {historyBatchCounters=null;}',
-    '        const type=Object.entries(proto.HistorySync.HistorySyncType).find(([,v])=>v===h.syncType)?.[0]||String(h.syncType);',
-    '        observeHistoryBatch({type,received:h.messages.length,inserted:counters.inserted,existing:counters.existing,netUniqueChange:messages.count()-beforeHistoryRows,isLatest:h.isLatest});'
-  ].join('\n        '),
-  'FULL and ON_DEMAND metrics');
 replaceUniqueSource('/src/packages/api/src/db/messages.ts',
   'text = COALESCE(excluded.text, messages.text),',
   'text = CASE WHEN messages.deleted_ts IS NOT NULL THEN NULL ELSE COALESCE(excluded.text, messages.text) END,',
   'replay cannot resurrect revoked text');
-console.log('Production FULL-history acceptance, aggregate telemetry and replay guard installed.');
+console.log('Live ingestion, privacy retention and reconnect replay safeguards installed.');
+
