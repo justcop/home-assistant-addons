@@ -2,14 +2,29 @@
 
 Private WhatsApp search using [spare-cycles/whatsapp-mcp](https://github.com/spare-cycles/whatsapp-mcp), pinned to commit `5f19883b0d8e2f672d486aa6307f3e945b49532e`. The upstream API and MCP programs run in one app container. **This uses the unofficial Baileys WhatsApp client and may put the WhatsApp account at risk of restriction.** It is not an officially supported integration.
 
-## Production archive consolidation and controlled history recovery (November 2026)
+## Live archive operation (December 2026)
 
-- The primary add-on keeps its stable **Chrome** companion identity and existing Baileys credentials. It requests `syncFullHistory: true` and explicitly accepts `FULL` history notifications, like the successful isolated trial. An already linked session may not receive another initial `FULL` sync merely by restarting. None of these settings guarantees messages older than the roughly one-year boundary seen in the trial.
-- The private Web UI **History sync** screen shows aggregate `FULL` and `ON_DEMAND` delivery metrics (delivered, inserted vs existing keys, net row changes), plus **Start/resume** and **Pause** for individual-chat requests. The requests are **paused by default**, resume across restarts only if explicitly enabled, yield during a recent `FULL` import, prioritise direct conversations, and checkpoint every request. The activity never sends a WhatsApp chat message.
-- A non-empty correlated history reply is not completion; silence is not an empty reply. Manual retries of stalled or likely-complete conversations remain repeatable. Home Assistant raises a native persistent notification if explicitly opted-in recovery stops or fails to checkpoint.
-- The private admin-Ingress controller `GET /api/archive/recovery` provides aggregate status; `POST /api/archive/recovery` accepts `{"action":"start"|"pause"|"resume"}` only with `X-WhatsApp-Recovery-Action: 1`. The public Cloudflare MCP listener never exposes it.
-- **Search by name, text, or date:** The private archive UI has inclusive UTC date and scope filters. The read-only `whatsapp_archive_filter` MCP tool uses the same SQLite-backed query, returns bounded pages and never modifies WhatsApp.
-- **One-time trial migration:** `GET /api/archive/merge` reports exact overlap and estimated additions from the content-only export at `/share/whatsapp-history-transfer/trial-messages.sqlite`. The admin-only explicit prepare action creates a one-time marker; the next add-on restart merges into a staging copy while the WhatsApp writer is offline, retaining the pre-merge database until validated. Do not copy trial `auth_creds` or `auth_keys`. `POST` finalisation deletes both temporary copies after verification. Never send the SQLite file to GitHub or a public cloud.
+The original WhatsApp history has already been imported into the local archive.
+The app now operates as an ongoing **read-only mirror**: while connected, it
+records incoming and outgoing messages, contact changes and WhatsApp app-state
+events (including deletion and read-state changes). After a disconnection,
+the existing client resumes processing any ordinary queued events/reconnect
+sync that WhatsApp supplies. WhatsApp may not replay every event after an
+extended outage; this is **not** a guarantee of unlimited offline history.
+
+The pinned upstream's normal `syncFullHistory: false` setting is retained.
+There is **no full-history negotiation override, no per-chat historical
+fetching, no recovery worker and no History sync dashboard**. Existing
+archive rows, device credentials, suppression records and the verified local
+phone-import rollback are not deleted or rebuilt when upgrading.
+
+The private archive UI supports conversation/message infinite scrolling and
+read-only search by name, message text and date. Cloud backups, pairing, and
+private error/status notices remain available under Settings. An encrypted
+Android `.crypt15` database can still be imported deliberately via
+**Settings → Advanced tools → Android database import** if ever needed; this
+is not a routine synchronisation method. It requires an explicit encryption
+key, analysis, approval and rollback verification before finalisation.
 
 ## Upstream maintenance and safe deployment
 
@@ -337,7 +352,7 @@ The app also declares `backup_exclude` patterns for `/data/whatsapp` as defence 
 1. Install **WhatsApp MCP (Read Only)** from this repository in **Settings → Apps**. It runs on **amd64 only**.
 2. In the app configuration set **phone_number** to your WhatsApp number with country code, digits only (e.g. UK `447...`, no `+` and no leading zero). Save and start the app.
 3. In the app log find `WhatsApp pairing code:`. On Android, open WhatsApp → Settings → Linked devices → Link a device → Link with phone number instead, then enter the current eight-character code.
-4. Watch the app logs until WhatsApp connects and history begins synchronising. Only the history delivered to a newly paired linked device is available; this cannot guarantee complete old conversations.
+4. Watch the app logs until WhatsApp connects. New messages and ordinary reconnect/app-state events are ingested automatically. Historical per-chat recovery is deliberately disabled; an extended outage may leave gaps if WhatsApp cannot replay the missed events.
 
 Pairing codes in logs are temporary credentials. Avoid sharing screenshots or publicly accessible logs.
 
@@ -431,7 +446,7 @@ list, not a person, and now receives a neutral `Broadcast list` label instead
 of being presented as an unknown individual. These changes do not alter or
 delete any messages.
 
-## Android phone history import (experimental)
+## Advanced: optional Android phone database import
 
 ### Preferred: place the encrypted database on Home Assistant
 
