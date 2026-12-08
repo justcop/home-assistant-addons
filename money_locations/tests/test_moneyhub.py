@@ -209,6 +209,9 @@ class ImportTests(unittest.TestCase):
         self.assertFalse(catalogue['errors'])
         by_id={c['id']:c for c in catalogue['items']}
         self.assertEqual(by_id['29']['name'],'Salary')
+        self.assertTrue(by_id['29']['mappable'])
+        self.assertEqual(by_id['29']['receipt_count'],1)
+        self.assertFalse(by_id['std:salary-fixture']['mappable'])
         self.assertEqual(by_id['custom-rent']['group'],'Income')
         self.assertEqual(self.hub.transactions()['items'][1]['category_name'],'Salary')
         state=copy.deepcopy(self.seed)
@@ -236,6 +239,18 @@ class ImportTests(unittest.TestCase):
         entry=next(c for c in self.hub.categories()['items'] if c['id']=='999')
         self.assertTrue(entry['unresolved'])
         self.assertIn('999',entry['name'])
+        self.assertTrue(entry['mappable'])
+        self.assertEqual(entry['transaction_count'],1)
+        self.assertEqual(entry['receipt_count'],0)
+
+    def test_observed_numeric_credit_is_selectable_with_receipt_example(self):
+        self.client.txns[0].update(categoryId=987,amount=50,description='Fixture payroll')
+        self.sync()
+        entry=next(c for c in self.hub.categories()['items'] if c['id']=='987')
+        self.assertTrue(entry['mappable'])
+        self.assertEqual(entry['receipt_count'],1)
+        self.assertEqual(entry['receipt_examples'],['Fixture payroll'])
+        self.assertTrue(entry['unresolved'])
 
     def test_partial_provider_failure_keeps_previous_data(self):
         self.sync()
