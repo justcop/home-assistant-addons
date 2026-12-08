@@ -475,6 +475,7 @@ class Handler(BaseHTTPRequestHandler):
                 def imported_new(state):
                     sid = apply_action(state, action, data)
                     snapshot = next(s for s in state['snapshots'] if s['id'] == sid)
+                    self.server.moneyhub.prefill_balances(snapshot)
                     self.server.moneyhub.prefill_income(state, snapshot)
                     self.server.trading212.apply(snapshot, results)
                     return sid
