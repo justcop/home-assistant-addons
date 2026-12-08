@@ -297,6 +297,20 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.hub.transactions()['items'][0]['currency'],'EUR')
         self.assertEqual(len(self.store.export()['moneyhub']['transactions']),2)
 
+    def test_normal_draft_prefills_cached_mapped_balances(self):
+        self.sync()
+        self.hub.map_account('source-bank','bank',-1)
+        state=copy.deepcopy(self.seed)
+        draft=new_snapshot(state,today().isoformat())
+        self.assertEqual(self.hub.prefill_balances(draft),1)
+        self.assertEqual(draft['balances']['bank']['amount'],'-123.45')
+        self.assertFalse(draft['balances']['bank']['confirmed'])
+        self.assertIn('LifeStage balance dated',draft['balances']['bank']['source_note'])
+        self.assertEqual(self.hub.prefill_balances(draft),0)
+        historical=new_snapshot(state,(today()-timedelta(days=1)).isoformat())
+        self.assertEqual(self.hub.prefill_balances(historical),0)
+        self.assertEqual(historical['balances']['bank']['amount'],'')
+
     def test_mapping_draft_is_unconfirmed_and_legacy_import_preserves_records(self):
         self.sync()
         self.hub.map_account('source-bank','bank',-1)
