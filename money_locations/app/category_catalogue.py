@@ -2,6 +2,7 @@
 import json
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from lifestage import LifeStageError
+from consumer_categories import fetch_catalogue
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -83,11 +84,37 @@ def normalise_categories(rows, custom=False):
             categories[alias]=entry
     return list(categories.values())
 
-def refresh(client, previous, reference=public_reference):
+def refresh(client, previous, reference=public_reference, consumer=None):
     result=dict(previous)
     errors={}
+    if consumer is None and reference is public_reference:
+        consumer=fetch_catalogue
+    try:
+        raw=records(reference('standard-categories'),'categories')
+        standard=normalise_categories(raw)
+        if not standard:
+            raise LifeStageError('Empty standard catalogue.')
+        if consumer is not None:
+            try:
+                numeric=normalise_categories(consumer(raw))
+                if not numeric or any(not c['id'].isdigit() for c in numeric):
+                    raise LifeStageError('Invalid numeric standard category catalogue.')
+                # Retain enterprise references for old imports, but map using
+                # actual consumer IDs. The consumer definitions take precedence.
+                merged={c['id']:c for c in standard}
+                merged.update({c['id']:c for c in numeric})
+                standard=list(merged.values())
+            except (LifeStageError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
+                # Keep verified numeric definitions from a prior successful
+                # consumer catalogue; never replace them with UUID guesses.
+                merged={c['id']:c for c in standard}
+                merged.update({c['id']:c for c in previous.get('standard',[]) if c['id'].isdigit()})
+                standard=list(merged.values())
+                errors['standard']='Could not retrieve numeric standard categories from LifeStage public assets. Last verified IDs retained.'
+        result['standard']=standard
+    except (LifeStageError,OSError,ValueError,TypeError,KeyError,AttributeError):
+        errors['standard']='Could not refresh standard category data.'
     for name, fetch in (
-        ('standard',lambda:normalise_categories(records(reference('standard-categories'),'categories'))),
         ('groups',lambda:normalise_groups(records(reference('standard-category-groups'),'categoryGroups'))),
         ('custom',lambda:normalise_categories(records(client.api_call('GET','/apiV2/customCategories'),'customCategories'),True)),
     ):
@@ -97,8 +124,6 @@ def refresh(client, previous, reference=public_reference):
                 raise LifeStageError('Empty standard catalogue.')
             result[name]=value
         except (LifeStageError, OSError, ValueError, TypeError, KeyError, AttributeError):
-            # A failed optional reference request cannot erase the last
-            # good catalogue or prevent an otherwise valid transaction sync.
             errors[name]='Could not refresh '+name+' category data.'
     result['errors']=errors
     return result
