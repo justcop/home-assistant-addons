@@ -331,7 +331,25 @@ function accounts() {
     `<section class="panel"><div class="table-wrap"><table class="account-list"><thead><tr><th>Account</th><th>Holder</th><th>Type</th><th>Wrapper</th><th>Active</th><th></th></tr></thead><tbody>${[...state.accounts].sort((a,b) => compareBalances(balanceById.get(a.id),balanceById.get(b.id))).map((a) => `<tr><td>${esc(a.name)}</td><td>${esc(a.holder)}</td><td>${esc(a.type)}</td><td>${esc(a.wrapper)}</td><td>${a.active ? "Yes" : "No"}</td><td><button class="small" data-account-edit="${a.id}">Edit</button></td></tr>`).join("")}</tbody></table></div></section><div id="account-editor"></div>`
   );
 }
-function settings() {
+function incomeCategoryPanel(catalogue) {
+  const rules=state.income_category_rules || {};
+  const legacyFilters=Object.values(rules).some(rule=>rule.description);
+  const items=catalogue.items || [];
+  return `<section class="panel"><h2>Map LifeStage categories to income</h2>
+  <p class="muted subtle">Choose which income type each LifeStage category belongs to. Every posted GBP receipt in a mapped category contributes to that income type when starting a check-in. Leave non-income categories unmapped. Multiple categories can feed the same income type.</p>
+  ${catalogue.last_sync ? `<p class="muted subtle">Catalogue last checked: ${esc(new Date(catalogue.last_sync).toLocaleString("en-GB"))}</p>` : '<p class="notice">Sync LifeStage to retrieve its category catalogue.</p>'}
+  ${Object.values(catalogue.errors || {}).map(w=>`<p class="notice">${esc(w)} Previously retrieved labels are retained.</p>`).join("")}
+  ${catalogue.unresolved_count ? `<p class="notice">${catalogue.unresolved_count} category IDs have no verified name yet. They remain visible rather than being assigned guessed labels.</p>` : ""}
+  ${legacyFilters ? '<p class="notice">Saving this table replaces older description filters with category-only mappings.</p>' : ""}
+  <label>Filter categories<input type="search" id="income-category-search" placeholder="Search name, group or ID"></label>
+  <div class="table-wrap"><table><thead><tr><th>LifeStage category</th><th>Group</th><th>Income type</th></tr></thead><tbody>
+  ${items.map(c=>{
+    const matches=Object.keys(rules).filter(name=>rules[name].category_ids.includes(c.id));
+    return `<tr class="income-category-row" data-category-search="${esc([c.name,c.group,c.id].join(" ").toLowerCase())}"><td>${esc(c.name)}${c.custom ? '<small>Custom</small>' : ''}${matches.length>1 ? '<small>Previously mapped to multiple sources; choose one.</small>' : ''}</td><td>${esc(c.group)}</td><td><select data-income-category="${esc(c.id)}" aria-label="Income type for ${esc(c.name)}"><option value="">Not income / unmapped</option>${state.income_sources.map(name=>`<option value="${esc(name)}" ${matches.length===1 && matches[0]===name ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></td></tr>`;
+  }).join("") || '<tr><td colspan="3">No categories imported yet.</td></tr>'}</tbody></table></div>
+  <p><button id="save-income-rules" ${items.length ? "" : "disabled"}>Save income mappings</button> <a href="#moneyhub">Sync LifeStage</a></p></section>`;
+}
+function settings(catalogue={}) {
   return (
     heading(
       "Backups & settings",
@@ -345,7 +363,7 @@ function settings() {
       )
       .join(
         "",
-      )}</section><section class="panel"><h2>Income sources</h2><p class="muted subtle">Remove a source from future check-ins. Previously recorded income is retained in its original snapshot.</p><div class="income-sources">${state.income_sources.map(name => `<div class="income-source"><span>${esc(name)}</span><button class="small" data-remove-source="${esc(name)}" aria-label="Remove ${esc(name)} income source">Remove</button></div>`).join("") || '<p class="muted">No income sources configured.</p>'}</div><div class="actions">${input("New source", 'id="source-name"')}<button id="add-source">Add source</button></div></section><section class="panel"><h2>LifeStage income mappings</h2><p class="muted subtle">Use the LifeStage category IDs shown in Transactions. Enter comma-separated IDs per income source; optionally restrict a broad category to a distinctive payer description. Only posted GBP credits in current accounts are suggested. Sync LifeStage through the new snapshot date first.</p><div id="income-category-rules">${state.income_sources.map(name=>{const rule=(state.income_category_rules || {})[name] || {};return `<div class="income-rule" data-source="${esc(name)}"><h3>${esc(name)}</h3><div class="form-grid">${input("Category IDs",'data-rule-ids', (rule.category_ids || []).join(", "))}${input("Description contains (optional)",'data-rule-description',rule.description || "")}</div></div>`}).join("")}</div><p><button id="save-income-rules">Save income mappings</button></p></section><section class="panel explanation"><h2>How the figures work</h2><p>Investment growth is the change in account balance after removing contributions, adding back withdrawals, and removing relief and capital adjustments. Cash interest is entered explicitly.</p><p>Mortgage interest reduces investment returns in proportion to closing stocks and P2P balances. Net financial assets include the mortgage as a negative balance while excluding the property value unless you explicitly include home. Savings are inferred from the change in net financial assets less net investment return, tax benefits and exceptional capital changes. Mortgage principal repayment is part of savings.</p><p>Inferred spending is ordinary income less inferred savings. Excluded payments reduce both displayed income and spending equally. Home revaluation is shown separately.</p><p>Historical blanks remain unrecorded. They contribute zero to legacy totals, matching the source spreadsheet. Older returns are estimates where contribution, interest or relief records are incomplete.</p>${state.source_notes.map((n) => `<p class="muted subtle">${esc(n)}</p>`).join("")}</section>`
+      )}</section><section class="panel"><h2>Income sources</h2><p class="muted subtle">Remove a source from future check-ins. Previously recorded income is retained in its original snapshot.</p><div class="income-sources">${state.income_sources.map(name => `<div class="income-source"><span>${esc(name)}</span><button class="small" data-remove-source="${esc(name)}" aria-label="Remove ${esc(name)} income source">Remove</button></div>`).join("") || '<p class="muted">No income sources configured.</p>'}</div><div class="actions">${input("New source", 'id="source-name"')}<button id="add-source">Add source</button></div></section>${incomeCategoryPanel(catalogue)}<section class="panel explanation"><h2>How the figures work</h2><p>Investment growth is the change in account balance after removing contributions, adding back withdrawals, and removing relief and capital adjustments. Cash interest is entered explicitly.</p><p>Mortgage interest reduces investment returns in proportion to closing stocks and P2P balances. Net financial assets include the mortgage as a negative balance while excluding the property value unless you explicitly include home. Savings are inferred from the change in net financial assets less net investment return, tax benefits and exceptional capital changes. Mortgage principal repayment is part of savings.</p><p>Inferred spending is ordinary income less inferred savings. Excluded payments reduce both displayed income and spending equally. Home revaluation is shown separately.</p><p>Historical blanks remain unrecorded. They contribute zero to legacy totals, matching the source spreadsheet. Older returns are estimates where contribution, interest or relief records are incomplete.</p>${state.source_notes.map((n) => `<p class="muted subtle">${esc(n)}</p>`).join("")}</section>`
   );
 }
 async function saveEdit(finalize = false) {
@@ -446,12 +464,19 @@ async function route() {
     } else if (page === "report") {
       const r = reports.find((r) => r.id === parts[1]);
       html = r ? detailed(r) : history();
+    } else if (page === "settings") {
+      html = settings(await api("moneyhub/categories"));
     } else
       html = (
-        { overview, checkin, history, accounts, settings }[page] || overview
+        { overview, checkin, history, accounts }[page] || overview
       )();
     $("#view").innerHTML = html;
     colourInputs();
+    const categorySearch = $("#income-category-search");
+    if (categorySearch) categorySearch.addEventListener("input", () => {
+      const query=categorySearch.value.trim().toLowerCase();
+      document.querySelectorAll(".income-category-row").forEach(row => {row.hidden=!row.dataset.categorySearch.includes(query);});
+    });
     bindForm();
     if (page === "moneyhub") bindMoneyhub();
   } catch (e) {
@@ -629,7 +654,13 @@ document.addEventListener("click", async (e) => {
         break;
       }
       case "save-income-rules": {
-        const rules = Object.fromEntries([...document.querySelectorAll(".income-rule")].map(row=>[row.dataset.source,{category_ids:[...new Set(row.querySelector("[data-rule-ids]").value.split(",").map(s=>s.trim()).filter(Boolean))],description:row.querySelector("[data-rule-description]").value.trim()}]).filter(([,rule])=>rule.category_ids.length));
+        const grouped = new Map();
+        for (const field of document.querySelectorAll("[data-income-category]")) {
+          if (!field.value) continue;
+          if (!grouped.has(field.value)) grouped.set(field.value,{category_ids:[],description:""});
+          grouped.get(field.value).category_ids.push(field.dataset.incomeCategory);
+        }
+        const rules = Object.fromEntries(grouped);
         await action("income_category_rules", { rules });
         await route();
         break;
