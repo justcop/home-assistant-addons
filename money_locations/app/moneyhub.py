@@ -325,7 +325,8 @@ class Moneyhub:
             rows=con.execute('SELECT t.body,a.body FROM mh_transactions t LEFT JOIN mh_accounts a ON t.account_uid=a.uid WHERE '+where+' ORDER BY t.day DESC,t.uid LIMIT 100 OFFSET ?',args+[offset]).fetchall()
         result=[]
         for raw,account_body in rows:
-            t=json.loads(raw);t.pop('raw',None)
+            t=json.loads(raw);provider=t.pop('raw',{})
+            t['category_confirmed']=provider.get('categoryIdConfirmed') is True
             t['account_name']=json.loads(account_body)['name'] if account_body else 'Unknown account'
             result.append(t)
         return {'items':result,'total':total,'offset':offset}
@@ -361,6 +362,19 @@ class Moneyhub:
             # live accounts; closed accounts still returned by LifeStage are.
             accounts=[a for a in accounts if not a['raw'].get('deleted') and not is_tax_placeholder(a)]
             live_ids={a['uid'] for a in accounts}
+            # Refresh previously imported history as well as the requested
+            # window, so old transactions recategorised at source are updated.
+            with closing(self.connect()) as con:
+                earliest,latest=con.execute('SELECT min(day),max(day) FROM mh_transactions').fetchone()
+            previous=self.meta().get('last_range') or {}
+            if earliest:
+                first=min(first,date.fromisoformat(earliest))
+            if latest:
+                last=max(last,min(today(),date.fromisoformat(latest)))
+            if previous.get('start'):
+                first=min(first,date.fromisoformat(previous['start']))
+            if previous.get('end'):
+                last=max(last,min(today(),date.fromisoformat(previous['end'])))
             transactions={}
             cursor=first
             while cursor<=last:
