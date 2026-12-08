@@ -108,7 +108,7 @@ def collect(client, start, end):
               'provider_id': str(summary['id']), 'balance': format(amount(summary['totalValue']), 'f'),
               'summary': summary, 'warnings': []}
     endpoints = (
-        ('transactions', 'transactions', lambda r: r['dateTime'], lambda r: r['reference'], {'time': start.isoformat()}),
+        ('transactions', 'transactions', lambda r: r['dateTime'], lambda r: r['reference'], {}),
         ('trades', 'orders', fill_date, lambda r: r['fill']['id'], {}),
         ('dividends', 'dividends', lambda r: r['paidOn'], lambda r: r['reference'], {}),
     )
