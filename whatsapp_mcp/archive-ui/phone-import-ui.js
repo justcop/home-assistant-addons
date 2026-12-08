@@ -9,10 +9,10 @@
   const mib=n=>(n/1048576).toFixed(1)+' MiB';
   function localMessage(s){
     switch(s?.state){
-      case 'missing': return 'Waiting for encrypted backup in '+s.folder+'/'+s.filename+'. Copy as .part, then rename when complete.';
-      case 'copying': return 'Copy in progress ('+mib(s.size||0)+'). Once the .part file is renamed, the app will check that it has stopped changing.';
-      case 'settling': return 'Encrypted file detected ('+mib(s.size)+'). Checking that copying has finished: '+s.remainingSeconds+' seconds remaining.';
-      case 'ready': return 'Encrypted backup ready ('+mib(s.size)+'). Enter the 64-character key and select Analyse database from Home Assistant folder.';
+      case 'missing': return 'Waiting for msgstore.db.crypt15 in /media/storage or /media/storage/whatsapp-phone-import-inbox. Copy as .part when possible, then rename after transfer.';
+      case 'copying': return 'Copy in progress ('+mib(s.size||0)+') in '+s.folder+'. Once the .part file is renamed, the app will check that it has stopped changing.';
+      case 'settling': return 'Encrypted file detected in '+s.folder+' ('+mib(s.size)+'). Checking that copying has finished: '+s.remainingSeconds+' seconds remaining.';
+      case 'ready': return 'Encrypted backup ready in '+s.folder+' ('+mib(s.size)+'). Enter the 64-character key and select Analyse database from Home Assistant folder.';
       default: return 'Local import inbox unavailable. Verify the folder and its permissions on /media/storage.';
     }
   }
