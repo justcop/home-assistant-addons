@@ -66,9 +66,9 @@
     "image": "ghcr.io/justcop/vinyl-guardian-{arch}"
   },
   "whatsapp_mcp": {
-    "sha": "5543084f791788ef3cc9b13d1e170488bad4ee99",
-    "compatibility": "db36fb437eacc717d1e5353851215d8544e2107179a1edf08377a14ddb5c6850",
-    "version": "0.3.37",
+    "sha": "3cd7a79338af263b764e23db957948dba0348012",
+    "compatibility": "e8087b52ae07ad74049941f33dc51d95b72259a27a5ded77a19d2a59ee16f357",
+    "version": "0.3.38",
     "image": "ghcr.io/justcop/whatsapp-mcp-{arch}"
   },
   "work_audit": {
