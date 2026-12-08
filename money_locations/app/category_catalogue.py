@@ -26,10 +26,10 @@ def category_id(value):
     return str(value)
 
 def label(row):
-    name=row.get('name') or row.get('key')
+    name=row.get('name') or row.get('friendlyName') or row.get('key')
     if not isinstance(name,str) or not name.strip() or len(name)>500:
         raise LifeStageError('Invalid category name.')
-    return name if row.get('name') else name.replace('-',' ').replace('_',' ').capitalize()
+    return name if row.get('name') or row.get('friendlyName') else name.replace('-',' ').replace('_',' ').capitalize()
 
 def public_reference(resource):
     # Public reference data only: no account/session information leaves LifeStage.
@@ -73,7 +73,7 @@ def normalise_categories(rows, custom=False):
         if not custom:
             # A public API ID may differ from a consumer ID. Only use aliases
             # explicitly supplied by the catalogue, never inferred by name.
-            for field in ('uid','legacyId','legacyCategoryId'):
+            for field in ('uid','legacyId','legacyCategoryId','categoryId','id'):
                 if row.get(field) is not None:
                     ids.append(category_id(row[field]))
         for alias in set(ids):
@@ -111,3 +111,39 @@ def entries(catalogue, observed=()):
         if ident and ident not in by_id:
             by_id[ident]={'id':ident,'name':'Unresolved category '+ident,'group':'Unresolved','custom':False,'unresolved':True}
     return sorted(by_id.values(),key=lambda c:(c['group'].casefold(),c['name'].casefold(),c['id']))
+
+def validate_saved(catalogue):
+    if not isinstance(catalogue,dict):
+        raise LifeStageError('Invalid saved category catalogue.')
+    groups=catalogue.get('groups',{})
+    if not isinstance(groups,dict) or len(groups)>10000:
+        raise LifeStageError('Invalid saved category groups.')
+    for ident,name in groups.items():
+        category_id(ident)
+        if not isinstance(name,str) or not name or len(name)>500:
+            raise LifeStageError('Invalid saved category group name.')
+    for kind in ('standard','custom'):
+        rows=catalogue.get(kind,[])
+        if not isinstance(rows,list) or len(rows)>20000:
+            raise LifeStageError('Invalid saved categories.')
+        seen=set()
+        for row in rows:
+            if not isinstance(row,dict) or not isinstance(row.get('id'),str) or not isinstance(row.get('group_id'),str):
+                raise LifeStageError('Invalid saved category.')
+            ident=category_id(row['id'])
+            if ident in seen or type(row.get('custom')) is not bool or row['custom']!=(kind=='custom'):
+                raise LifeStageError('Invalid saved category ID or type.')
+            seen.add(ident)
+            if not isinstance(row.get('name'),str) or not row['name'] or len(row['name'])>500:
+                raise LifeStageError('Invalid saved category name.')
+            if row['group_id']:
+                group_id(row['group_id'])
+    errors=catalogue.get('errors',{})
+    if not isinstance(errors,dict) or any(k not in ('standard','custom','groups') or not isinstance(v,str) or len(v)>500 for k,v in errors.items()):
+        raise LifeStageError('Invalid saved category errors.')
+    if catalogue.get('last_sync') is not None:
+        from datetime import datetime
+        try:
+            datetime.fromisoformat(catalogue['last_sync'])
+        except (ValueError,TypeError):
+            raise LifeStageError('Invalid saved category sync date.') from None
