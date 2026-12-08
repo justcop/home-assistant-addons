@@ -13,6 +13,8 @@ test('phone numbers are normalised without inventing contact names',()=>{
   assert.equal(normalisePhone('0044 7700 900123'),'447700900123');
   assert.equal(isHumanName('+447700900123'),false);
   assert.equal(isHumanName('Jane Doe'),true);
+  assert.equal(isHumanName('Unknown contact'),false);
+  assert.equal(isHumanName('1234567890@broadcast'),false);
 });
 function fixture(t) {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'archive-test-'));
@@ -83,4 +85,29 @@ test('archive date range includes raw WhatsApp events separately from readable m
     kindCounts:{other:2,system:1,text:2},
     emptyOtherCount:2
   });
+});
+
+test('broadcast-list identifiers are not mislabelled as people', t=>{
+  const store=fixture(t);
+  assert.equal(store.displayName('1234567890@broadcast'),'Broadcast list');
+  assert.equal(store.displayName('status@broadcast'),'WhatsApp status updates');
+  assert.equal(store.displayName('1234567890@broadcast','Family updates'),'Family updates');
+  assert.equal(store.displayName('1234567890@broadcast','Unknown contact'),'Broadcast list');
+});
+test('a contact shell is resolved through a stored LID mapping without inventing a phone number',t=>{
+  const store=fixture(t);
+  store.db.exec(`
+    INSERT INTO chats VALUES('123456789012@lid',NULL,0,0,0,NULL,NULL);
+    INSERT INTO contacts VALUES('123456789012@lid',NULL,NULL,'Unknown contact',NULL);
+    INSERT INTO contacts VALUES('447700900555@s.whatsapp.net','447700900555','123456789012@lid','Jane Linked',NULL);
+    INSERT INTO messages(chat_id,id,sender_id,ts,from_me,kind,text)
+      VALUES('123456789012@lid','lid-message','123456789012@lid',600,0,'text','Hello');
+  `);
+  const chats=store.listChats(new URLSearchParams('query=Jane%20Linked'));
+  assert.equal(chats.items.length,1);
+  assert.equal(chats.items[0].name,'Jane Linked');
+  const m=store.listMessages(new URLSearchParams('chat=123456789012%40lid'));
+  assert.equal(m.items[0].sender.name,'Jane Linked');
+  // An unrelated LID remains unknown; it must never inherit this person's name.
+  assert.equal(store.displayName('999999999@lid'),'Unknown contact');
 });
