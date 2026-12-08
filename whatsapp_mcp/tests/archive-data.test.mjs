@@ -108,6 +108,7 @@ test('a contact shell is resolved through a stored LID mapping without inventing
   assert.equal(chats.items[0].name,'Jane Linked');
   const m=store.listMessages(new URLSearchParams('chat=123456789012%40lid'));
   assert.equal(m.items[0].sender.name,'Jane Linked');
+  assert.equal(store.displayName('123456789012:3@lid'),'Jane Linked');
   // An unrelated LID remains unknown; it must never inherit this person's name.
   assert.equal(store.displayName('999999999@lid'),'Unknown contact');
 });
