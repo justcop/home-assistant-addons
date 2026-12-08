@@ -200,6 +200,7 @@ function detailed(r) {
         "",
       )}</tbody></table></div>${r.unallocated_cost ? `<p>Unallocated mortgage cost: ${gbp(r.unallocated_cost)}</p>` : ""}</section><section class="panel"><h2>Account detail</h2>${r.legacy ? '<p class="muted">Historical contributions were recorded by category. Individual account returns are unavailable.</p>' : ""}<div class="table-wrap"><table><thead><tr><th>Account</th><th class="num">Previous</th><th class="num">Balance</th><th class="num">Change</th><th class="num">Gross %</th><th class="num">Net return</th></tr></thead><tbody>${r.accounts
       .filter((a) => a.balance !== null || a.previous)
+      .sort((a, b) => compareBalances(a.balance, b.balance))
       .map(
         (a) =>
           `<tr><td>${esc(a.name)}<br><small>${esc(a.type)} · ${esc(a.wrapper)}</small></td><td class="num">${gbp(a.previous)}</td><td class="num">${a.balance === null ? "Unrecorded" : gbp(a.balance)}</td><td class="num">${gbp(a.change)}</td><td class="num">${pct(a.return_pct)}</td><td class="num">${a.net === null ? "—" : signed(a.net)}</td></tr>`,
@@ -256,6 +257,15 @@ function trading212Review(s) {
   }).join("")+'</section>';
 }
 
+// Positive balances first, then liabilities, then zero and unrecorded.
+function balanceOrder(value) {
+  if (value === "" || value == null) return 3;
+  const n = Number(value);
+  return n > 0 ? 0 : n < 0 ? 1 : 2;
+}
+function compareBalances(a, b) {
+  return balanceOrder(a) - balanceOrder(b) || Number(b || 0) - Number(a || 0);
+}
 function editForm(s) {
   const prev = reports.filter((r) => r.date < s.date).at(-1);
   const previous = state.snapshots.find((x) => x.id === prev?.id);
@@ -268,20 +278,17 @@ function editForm(s) {
     ) +
     `<form id="snapshot-form"><section class="panel"><div class="form-grid">${input("Snapshot date", `type="date" data-root="date" ${s.status === "final" || s.trading212 ? "disabled" : ""}`, s.date)}<label>Record status<input disabled value="${s.status === "final" ? "Final snapshot · edits require Save changes" : "Draft · saved automatically"}"></label></div></section><section class="panel"><div class="section-row"><div><h2>1. Account balances</h2><p class="muted subtle">Enter a current figure or explicitly confirm an unchanged balance.</p></div></div>${state.accounts
       .filter((a) => a.id in s.balances || s.required_accounts.includes(a.id))
+      .sort((a, b) => {
+        const value = x => {
+          const current = s.balances[x.id]?.amount;
+          return current === "" || current == null ? previous?.balances[x.id]?.amount : current;
+        };
+        return compareBalances(value(a), value(b));
+      })
       .map((a) => {
         const b = s.balances[a.id] || {};
         const before = previous?.balances[a.id]?.amount;
-        return `<div class="account-entry"><div class="account-top"><div class="account-name">${esc(a.name)}<small>${esc(a.type)} · ${esc(a.wrapper)} ${!a.active ? "· inactive" : ""}</small></div><div class="previous"><small>Previous balance</small>${before === null || before === undefined || before === "" ? "Unrecorded" : gbp(Number(before))}</div><label>New balance<input type="number" step="0.01" data-account="${a.id}" data-field="amount" value="${esc(b.amount)}" aria-label="${esc(a.name)} balance"><small id="confirmed-${a.id}">${b.confirmed ? "✓ Confirmed" : "Needs confirmation"}</small></label><button type="button" class="small" data-unchanged="${a.id}" ${before === null || before === undefined || before === "" ? "disabled" : ""}>Unchanged</button></div>${b.source_note ? `<p class="muted subtle">${esc(b.source_note)} <button type="button" data-confirm-source="${a.id}">Confirm imported balance</button></p>` : ""}<details class="flows"><summary>Contributions, relief and adjustments</summary><div class="form-grid">${([
-          "Stocks",
-          "P2P",
-          "Crypto",
-        ].includes(a.type)
-          ? [
-              ["contribution", "Own-money contributions"],
-              ["withdrawal", "Withdrawals"],
-            ]
-          : []
-        )
+        return `<div class="account-entry"><div class="account-top"><div class="account-name">${esc(a.name)}<small>${esc(a.type)} · ${esc(a.wrapper)} ${!a.active ? "· inactive" : ""}</small></div><div class="previous"><small>Previous balance</small>${before === null || before === undefined || before === "" ? "Unrecorded" : gbp(Number(before))}</div><label>New balance<input type="number" step="0.01" data-account="${a.id}" data-field="amount" value="${esc(b.amount)}" aria-label="${esc(a.name)} balance"><small id="confirmed-${a.id}">${b.confirmed ? "✓ Confirmed" : "Needs confirmation"}</small></label><button type="button" class="small" data-unchanged="${a.id}" ${before === null || before === undefined || before === "" ? "disabled" : ""}>Unchanged</button></div>${b.source_note ? `<p class="muted subtle">${esc(b.source_note)} <button type="button" data-confirm-source="${a.id}">Confirm imported balance</button></p>` : ""}${["Stocks", "P2P", "Crypto"].includes(a.type) ? `<div class="form-grid investment-flows">${[["contribution","Own-money contributions"],["withdrawal","Withdrawals"]].map(([f,l]) => input(l,`type="number" step="0.01" min="0" data-account="${a.id}" data-field="${f}"`,b[f])).join("")}</div>` : ""}<details class="flows"><summary>Relief, interest and adjustments</summary><div class="form-grid">${[]
           .concat(
             a.wrapper === "SIPP" || a.wrapper === "Lifetime ISA"
               ? [
@@ -313,13 +320,15 @@ function editForm(s) {
   );
 }
 function accounts() {
+  const latestBalances = reports.at(-1)?.accounts || [];
+  const balanceById = new Map(latestBalances.map(a => [a.id, a.balance]));
   return (
     heading(
       "Your accounts",
       "Keep closed accounts for history. Switch them off for future check-ins.",
       `<button id="add-account" class="primary">Add account</button>`,
     ) +
-    `<section class="panel"><div class="table-wrap"><table class="account-list"><thead><tr><th>Account</th><th>Holder</th><th>Type</th><th>Wrapper</th><th>Active</th><th></th></tr></thead><tbody>${state.accounts.map((a) => `<tr><td>${esc(a.name)}</td><td>${esc(a.holder)}</td><td>${esc(a.type)}</td><td>${esc(a.wrapper)}</td><td>${a.active ? "Yes" : "No"}</td><td><button class="small" data-account-edit="${a.id}">Edit</button></td></tr>`).join("")}</tbody></table></div></section><div id="account-editor"></div>`
+    `<section class="panel"><div class="table-wrap"><table class="account-list"><thead><tr><th>Account</th><th>Holder</th><th>Type</th><th>Wrapper</th><th>Active</th><th></th></tr></thead><tbody>${[...state.accounts].sort((a,b) => compareBalances(balanceById.get(a.id),balanceById.get(b.id))).map((a) => `<tr><td>${esc(a.name)}</td><td>${esc(a.holder)}</td><td>${esc(a.type)}</td><td>${esc(a.wrapper)}</td><td>${a.active ? "Yes" : "No"}</td><td><button class="small" data-account-edit="${a.id}">Edit</button></td></tr>`).join("")}</tbody></table></div></section><div id="account-editor"></div>`
   );
 }
 function settings() {
