@@ -5,7 +5,8 @@ let hubDates = null;
 const hubAmount = (value, currency) => value == null ? "No balance" : coloured(value, `${esc(currency || "Unknown currency")} ${Number(value).toLocaleString("en-GB", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`);
 
 function hubStatus(s) {
-  return `<p role="status">${s.job.running ? esc(s.job.message) : s.connected ? "LifeStage session saved" : "Reconnect to fetch new data"}. ${s.transaction_count} stored transactions across ${s.account_count} source accounts.</p>
+  return `<p role="status">${s.job.running ? esc(s.job.message) : s.connected ? "LifeStage session saved" : s.needs_code ? "Awaiting LifeStage verification" : "Reconnect to fetch new data"}. ${s.transaction_count} stored transactions across ${s.account_count} source accounts.</p>
+    ${s.auth_feedback ? `<p class="${s.auth_feedback.state === "error" ? "negative" : "muted subtle"}" role="${s.auth_feedback.state === "error" ? "alert" : "status"}">${esc(s.auth_feedback.message)}</p>` : ""}
     ${s.last_sync ? `<p class="muted subtle">Last successful pull: ${esc(new Date(s.last_sync).toLocaleString("en-GB"))}. ${s.last_range ? `Requested transactions: ${esc(s.last_range.start)} to ${esc(s.last_range.end)}.` : ""}</p>` : ""}
     ${s.job.error ? `<p role="alert" class="negative">${esc(s.job.error)}</p>` : !s.job.running && s.job.message ? `<p>${esc(s.job.message)}</p>` : ""}`;
 }
@@ -30,7 +31,7 @@ async function moneyhubPage() {
     ${input("LifeStage email", 'id="hub-email" type="email" autocomplete="username" required')}
     ${input("LifeStage password", 'id="hub-password" type="password" autocomplete="current-password" required')}
     </div><p><button class="primary" type="submit">Connect LifeStage</button></p><p class="muted subtle">Details entered here are used for this login only. Alternatively, save lifestage_email and lifestage_password in the add-on configuration. The app keeps the resulting session and asks for a verification code when required.</p></form>
-  <form id="hub-verify" ${status.needs_code ? "" : "hidden"}><label>LifeStage verification code<input id="hub-code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{4,10}" required></label><p><button type="submit" class="primary">Verify code</button> <button type="button" data-hub="reauth">Start login again</button></p></form>
+  <form id="hub-verify" ${status.needs_code ? "" : "hidden"}><p class="notice">LifeStage requested a verification code, but this does not confirm that a message was delivered. Check the delivery method shown in the official LifeStage sign-in. If no code arrives, avoid repeatedly requesting codes and try the official website.</p><label>LifeStage verification code<input id="hub-code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{4,10}" required></label><p><button type="submit" class="primary">Verify code</button> <button type="button" data-hub="reauth">Request a new sign-in code</button></p></form>
   </section>
   <section class="panel"><h2>Pull data</h2><form id="hub-sync"><div class="form-grid">${input("Transactions from", 'id="hub-start" type="date" required', hubDates.start)}${input("Transactions to", 'id="hub-end" type="date" required',hubDates.end)}</div><p><button type="submit" class="primary" ${!status.connected || status.job.running ? "disabled" : ""}>Sync now</button></p></form>
   <p class="muted subtle">Balances are the latest available values. The date range applies to transactions. Previously imported history is also refreshed so that categorisation changes are picked up. Repeat pulls update matching transaction IDs. Transfers, pending transactions and foreign currencies are retained for review. Provider history may be incomplete; the app does not claim a full bank statement.</p>
@@ -67,9 +68,8 @@ function bindMoneyhub() {
           $("#hub-password").value="";
           const result=await api("moneyhub/login",{email:$("#hub-email").value,password});
           if (result.needs_code) {
-            $("#hub-login").hidden=true;
-            $("#hub-verify").hidden=false;
-            $("#hub-code").focus();
+            await route();
+            $("#hub-code")?.focus();
           } else await route();
           break;
         }
