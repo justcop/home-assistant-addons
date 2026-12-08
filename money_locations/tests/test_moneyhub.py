@@ -80,6 +80,15 @@ class ImportTests(unittest.TestCase):
         self.hub.worker.join(5)
         self.assertFalse(self.hub.worker.is_alive())
 
+    def test_reauthentication_clears_expired_job_feedback(self):
+        self.hub.saved_email='example@example.test'
+        self.hub.saved_password='fixture-password'
+        self.hub.job={'running':False,'message':'Reconnect to continue syncing.','error':'Session expired.'}
+        self.client.login=lambda email,password: {'needs_code':False}
+        self.hub.authenticate({'use_saved':True})
+        self.assertIsNone(self.hub.status()['job']['error'])
+        self.assertEqual(self.hub.status()['auth_feedback']['state'],'connected')
+
     def test_repeat_pull_updates_ids_without_touching_snapshots(self):
         original=self.store.read()
         self.sync(65)
