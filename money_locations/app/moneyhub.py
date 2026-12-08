@@ -332,11 +332,35 @@ class Moneyhub:
             con.execute('BEGIN')
             metadata={r[0]:json.loads(r[1]) for r in con.execute("SELECT key,body FROM mh_meta WHERE key='category_catalogue'")}
             catalogue=metadata.get('category_catalogue',{})
-            observed={r[0] for r in con.execute("SELECT DISTINCT json_extract(body,'$.category') FROM mh_transactions")}
+            stats={}
+            for (body,) in con.execute("SELECT body FROM mh_transactions WHERE json_extract(body,'$.deleted')=0 ORDER BY day DESC,uid"):
+                tx=json.loads(body)
+                ident=tx.get('category')
+                if not ident:
+                    continue
+                item=stats.setdefault(ident,{'transaction_count':0,'receipt_count':0,'receipt_examples':[]})
+                item['transaction_count']+=1
+                if tx.get('currency')=='GBP' and tx.get('status','').lower()=='posted' and Decimal(tx['amount'])>0:
+                    item['receipt_count']+=1
+                    raw=tx.get('raw',{})
+                    example=display_value(raw.get('cleanDescription') or tx.get('description') or tx.get('merchant'),120)
+                    if example and example not in item['receipt_examples'] and len(item['receipt_examples'])<2:
+                        item['receipt_examples'].append(example)
+            observed=set(stats)
             state=json.loads(con.execute('SELECT body FROM state WHERE id=1').fetchone()[0])
             for rule in state.get('income_category_rules',{}).values():
                 observed.update(rule['category_ids'])
         items=category_catalogue.entries(catalogue,observed)
+        for item in items:
+            counts=stats.get(item['id'],{})
+            item['transaction_count']=counts.get('transaction_count',0)
+            item['receipt_count']=counts.get('receipt_count',0)
+            # Public enterprise standard UUIDs are not necessarily the IDs
+            # used by the consumer app. Only offer a mapping when an ID is
+            # observed, custom, or a verified numeric standard category.
+            item['mappable']=bool(item['custom'] or item['id'].isdigit() or item['id'] in observed)
+            if item.get('unresolved'):
+                item['receipt_examples']=counts.get('receipt_examples',[])
         return {'items':items,'errors':catalogue.get('errors',{}),
                 'last_sync':catalogue.get('last_sync'),
                 'unresolved_count':sum(bool(c.get('unresolved')) for c in items)}
