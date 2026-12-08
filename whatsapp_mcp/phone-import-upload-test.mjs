@@ -116,3 +116,35 @@ test('local inbox detects in-progress copy, waits for stability and never requir
     assert.equal(localPhoneImportStatus(storage,300000).state,'unavailable');
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('detects a direct /media/storage file already copying and prefers it over inbox',()=>{
+  fs.mkdirSync('/media/storage',{recursive:true});
+  const root=fs.mkdtempSync('/media/storage/ci-phone-root-');
+  const storage=path.join(root,'private');
+  fs.mkdirSync(storage);
+  try{
+    const db=new DatabaseSync(path.join(storage,'whatsapp.db'));db.exec('CREATE TABLE fixture(id INTEGER)');db.close();
+    const file=path.join(root,'msgstore.db.crypt15');
+    const inbox=path.join(root,'whatsapp-phone-import-inbox');
+    // Existing dedicated inbox still works; a file in the media root wins.
+    const first=localPhoneImportStatus(storage,1000);
+    assert.equal(first.state,'missing');
+    assert.equal(first.folder,inbox);
+    fs.writeFileSync(path.join(inbox,'msgstore.db.crypt15'),Buffer.alloc(1000));
+    assert.equal(localPhoneImportStatus(storage,2000).folder,inbox);
+    fs.writeFileSync(file,Buffer.alloc(1000));
+    const second=localPhoneImportStatus(storage,3000);
+    assert.equal(second.folder,root);
+    assert.equal(second.state,'settling');
+    fs.appendFileSync(file,Buffer.alloc(200));
+    const third=localPhoneImportStatus(storage,30000);
+    assert.equal(third.state,'settling');
+    assert.equal(third.size,1200);
+    assert.ok(third.remainingSeconds>=89);
+    assert.equal(localPhoneImportStatus(storage,120001).state,'ready');
+    assert.equal(localPhoneImportStatus(storage,120001).folder,root);
+    // Encryption remains untouched until a separate explicitly supplied key.
+    assert.equal(fs.statSync(file).size,1200);
+    assert.throws(()=>startLocalPhoneAnalysis(storage,'not-a-key',''),/Invalid encryption key/);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

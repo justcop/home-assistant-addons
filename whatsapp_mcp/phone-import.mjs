@@ -187,42 +187,64 @@ function getUpload(p){
   return {...m,received:stat.size};
 }
 function removeUpload(p){const u=uploadPaths(p);fs.rmSync(u.meta,{force:true});fs.rmSync(u.file,{force:true});}
-// This separate local inbox is on the same /media/storage drive as the archive
-// but outside its private database directory, and can be reached by file sharing.
-// Only the one fixed encrypted filename is eligible: never follow arbitrary paths.
+// Recognise a single, exact encrypted filename on /media/storage itself or
+// in the dedicated import inbox. Never enumerate private files or accept a path
+// from HTTP. A root-level copy (the common Samba workflow) takes precedence.
 function localInbox(storage){
   if(!externalStorage(storage))throw Error('Local import requires external Media storage');
   return path.join(path.dirname(storage),'whatsapp-phone-import-inbox');
 }
+function localLocations(storage){
+  const root=path.dirname(storage);
+  // Storage has already been restricted to /media/storage by localInbox().
+  // Keep the root relative to storage so synthetic CI fixtures remain isolated.
+  return [root,localInbox(storage)];
+}
+function regularFile(file){
+  const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+  if(!stat)return null;
+  if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1)
+    throw Error('Unsafe local import file');
+  if(stat.size>LIMIT)throw Error('Encrypted database exceeds 16 GiB');
+  return stat;
+}
 export function localPhoneImportStatus(storage,now=Date.now()){
   let dir;
   try{
-    dir=localInbox(storage);
-    fs.mkdirSync(dir,{recursive:true,mode:0o770});
-    const folder=fs.lstatSync(dir);
-    if(!folder.isDirectory()||folder.isSymbolicLink())throw Error('Unsafe import inbox');
-    const file=path.join(dir,LOCAL_FILENAME),partial=file+'.part';
-    const base={folder:dir,filename:LOCAL_FILENAME,settleSeconds:Math.ceil(LOCAL_SETTLE_MS/1000)};
-    if(fs.existsSync(partial)){
-      const stat=fs.lstatSync(partial);
-      if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1)throw Error('Unsafe partial import file');
-      localObservations.delete(storage);
-      return {...base,state:'copying',size:stat.size};
+    const locations=localLocations(storage);
+    const dedicated=locations[1];
+    // Only the dedicated inbox can be created by the add-on, never the
+    // shared media root. Do not change ownership of user-supplied files.
+    fs.mkdirSync(dedicated,{recursive:true,mode:0o770});
+    for(const candidate of locations){
+      const directory=fs.lstatSync(candidate);
+      if(!directory.isDirectory()||directory.isSymbolicLink())throw Error('Unsafe inbox directory');
     }
-    if(!fs.existsSync(file)){
+    // A copy in the root is recognised without requiring the user to move it.
+    // Neither location may contain an unexpected file name as an implicit source.
+    dir=locations.find(folder=>fs.lstatSync(path.join(folder,LOCAL_FILENAME),{throwIfNoEntry:false})||
+      fs.lstatSync(path.join(folder,LOCAL_FILENAME+'.part'),{throwIfNoEntry:false}))||dedicated;
+    const base={folder:dir,filename:LOCAL_FILENAME,settleSeconds:Math.ceil(LOCAL_SETTLE_MS/1000)};
+    const partial=path.join(dir,LOCAL_FILENAME+'.part');
+    const partialStat=regularFile(partial);
+    if(partialStat){
+      localObservations.delete(storage);
+      return {...base,state:'copying',size:partialStat.size};
+    }
+    const file=path.join(dir,LOCAL_FILENAME);
+    const stat=regularFile(file);
+    if(!stat){
       localObservations.delete(storage);
       return {...base,state:'missing',size:0};
     }
-    const stat=fs.lstatSync(file);
-    if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1)throw Error('Unsafe local import file');
-    if(stat.size>LIMIT)throw Error('Encrypted database exceeds 16 GiB');
     if(stat.size===0){
       localObservations.delete(storage);
       return {...base,state:'copying',size:0};
     }
-    // Use observation-based stability, not mtime age: Samba and file-copy tools
-    // can preserve an old source timestamp while bytes are still arriving.
-    const signature=[stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');
+    // Do not trust preserved source timestamps: the file must remain unchanged
+    // across actual observations. This still requires explicit key submission;
+    // a long pause during copying never triggers automatic decryption.
+    const signature=[dir,stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');
     let seen=localObservations.get(storage);
     if(!seen||seen.signature!==signature||now<seen.firstSeen){
       seen={signature,firstSeen:now};
@@ -235,7 +257,7 @@ export function localPhoneImportStatus(storage,now=Date.now()){
   }catch{
     localObservations.delete(storage);
     return {folder:dir||null,filename:LOCAL_FILENAME,state:'unavailable',
-      error:'The external import inbox is unavailable or the file is invalid'};
+      error:'The external import location is unavailable or the file is invalid'};
   }
 }
 function freeBytes(storage){const f=fs.statfsSync(storage);return f.bavail*f.bsize;}
