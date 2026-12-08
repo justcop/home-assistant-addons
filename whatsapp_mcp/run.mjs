@@ -12,7 +12,7 @@ import { pruneProtocolNoise } from './protocol-retention.mjs';
 import { configureWhatsAppStorage } from './storage.mjs';
 import { runScheduledPhoneImport, localPhoneImportStatus } from './phone-import.mjs';
 import { runScheduledArchiveMerge } from './archive-merge.mjs';
-import { startHistoryRecoveryMonitor } from './history-alerts.mjs';
+
 import { WhatsAppCloudBackup } from './cloud-backup.mjs';
 import { HomeAssistantBackupAlerts } from './home-assistant-alerts.mjs';
 import { WhatsAppMaintenanceMonitor } from './maintenance-monitor.mjs';
@@ -200,8 +200,7 @@ async function main() {
     WHATSAPP_QR_FILE: '/data/.whatsapp-link-qr',
     WHATSAPP_PAIRING_DEFAULT_MODE: DEFAULT_PAIRING_MODE,
     WHATSAPP_MCP_READONLY: 'true',
-    // Resumable backfill: up to 2,000 requests/day (our safety ceiling), 50 messages/request.
-    WHATSAPP_HISTORY_BACKFILL: '1',
+    // Routine real-time and reconnect catch-up only; no historical backfill.
     LOG_LEVEL: 'info'
   });
   await waitForServer(API_PORT, api);
@@ -232,7 +231,7 @@ async function main() {
   cloudBackup.start();
   maintenanceMonitor = new WhatsAppMaintenanceMonitor();
   maintenanceMonitor.start();
-  startHistoryRecoveryMonitor({root:storage.dataDir});
+
   archive.listen(ARCHIVE_PORT, '0.0.0.0', () => {
     console.log('Private WhatsApp Archive UI ready through Home Assistant Ingress (port ' + ARCHIVE_PORT + ').');
     console.log('WhatsApp data location: ' + (storage.external ? 'verified external shared-storage volume' : 'internal app storage') + '.');
