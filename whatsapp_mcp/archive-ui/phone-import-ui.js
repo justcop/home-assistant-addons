@@ -27,6 +27,7 @@
     }finally{
       if(localPoll)clearTimeout(localPoll);
       localPoll=setTimeout(refreshLocal,5000);
+      localPoll?.unref?.(); // Node synthetic UI tests must not be held open by the watcher.
     }
   }
 
