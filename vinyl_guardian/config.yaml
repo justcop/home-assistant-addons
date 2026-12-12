@@ -1,5 +1,5 @@
 name: Vinyl Guardian
-description: Detects needle drops, IDs vinyl records, and natively scrobbles to Last.fm.
+description: Detects needle drops, IDs vinyl records, and natively submits listens to ListenBrainz.
 version: 5.10.27
 slug: vinyl_guardian
 image: ghcr.io/justcop/vinyl-guardian-{arch}
@@ -12,12 +12,9 @@ options:
   listening_analytics_url: ''
   listening_analytics_token: ''
   recording_directory: /share/vinyl_guardian
+  listenbrainz_username: ''
   listenbrainz_token: ''
   listenbrainz_cutover: 0
-  lastfm_username: ''
-  lastfm_password: ''
-  lastfm_api_key: ''
-  lastfm_api_secret: ''
   mqtt_broker: core-mosquitto
   mqtt_port: 1883
   mqtt_user: ''
@@ -51,12 +48,9 @@ schema:
   listening_analytics_url: str?
   listening_analytics_token: password?
   recording_directory: str
+  listenbrainz_username: str?
   listenbrainz_token: password?
   listenbrainz_cutover: int(0,)
-  lastfm_username: str?
-  lastfm_password: password?
-  lastfm_api_key: str?
-  lastfm_api_secret: str?
   mqtt_broker: str
   mqtt_port: port
   mqtt_user: str?

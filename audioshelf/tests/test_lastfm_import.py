@@ -182,3 +182,13 @@ def test_lastfm_self_titled_album_remains_ambiguous():
     mb.search.return_value = [one, two]
     with pytest.raises(AppError, match='Several'):
         LastFmImporter._match_group(mb, {'artist': 'Weezer', 'title': 'Weezer', 'mbid': ''})
+
+
+
+def test_listenbrainz_routes_keep_legacy_aliases(application, client, monkeypatch):
+    lastfm_transport(monkeypatch)
+    assert post(client, '/api/listenbrainz/connect', {'username': 'Alice'}).status_code == 200
+    assert client.get('/api/listenbrainz/status').json == client.get('/api/lastfm/status').json
+    assert client.get('/api/listenbrainz/albums').json == client.get('/api/lastfm/albums').json
+    assert post(client, '/api/listenbrainz/disconnect').status_code == 200
+    assert client.get('/api/lastfm/status').json['connected'] is False

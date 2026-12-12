@@ -12,35 +12,6 @@ from urllib.parse import urlsplit
 import requests
 
 
-def submit_scrobble(network, artist, title, timestamp, album=None, post=requests.post):
-    """Unlike pylast.scrobble(), inspect ignoredMessage and preserve corrections."""
-    params = {"method": "track.scrobble", "api_key": network.api_key,
-              "sk": network.session_key, "artist": artist, "track": title,
-              "timestamp": str(int(timestamp))}
-    if album and album != "Unknown":
-        params["album"] = album
-    signature = "".join(key + str(params[key]) for key in sorted(params)) + network.api_secret
-    params["api_sig"] = hashlib.md5(signature.encode("utf-8")).hexdigest()
-    params["format"] = "json"
-    response = post("https://ws.audioscrobbler.com/2.0/", data=params, timeout=15)
-    response.raise_for_status()
-    payload = response.json()
-    if not isinstance(payload, dict) or payload.get("error"):
-        raise ValueError("Last.fm did not accept the submission")
-    scrobbles = payload.get("scrobbles", {})
-    row = scrobbles.get("scrobble", {})
-    if isinstance(row, list):
-        row = row[0] if len(row) == 1 else {}
-    if (int(scrobbles.get("@attr", {}).get("accepted", 0)) != 1
-            or str(row.get("ignoredMessage", {}).get("code", "")) != "0"):
-        return None
-    def text(field, fallback):
-        value = row.get(field)
-        return (value.get("#text") if isinstance(value, dict) else value) or fallback
-    return {"source": "vinyl", "timestamp": int(timestamp),
-            "artist": text("artist", artist), "title": text("track", title)}
-
-
 class ListenBrainzAuthError(ValueError):
     pass
 
@@ -149,7 +120,7 @@ class SourceReporter:
         if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError("Use the analyser's HTTP or HTTPS base URL without credentials")
         if not token or not username:
-            raise ValueError("Source reporting needs a token and Last.fm username")
+            raise ValueError("Source reporting needs a token and listening account username")
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.url = url.rstrip("/") + "/api/source-reports"

@@ -8,30 +8,18 @@ import threading
 import re
 import requests
 import urllib.parse
-import pylast
 from shazamio import Shazam
 from config import *
 from track_reasoning import identity_key
-from source_reporting import SourceReporter, submit_scrobble, submit_listenbrainz, ListenBrainzAlerts, ListenBrainzAuthError
+from source_reporting import SourceReporter, submit_listenbrainz, ListenBrainzAlerts, ListenBrainzAuthError
 
 LB_TOKEN = str(config.get('listenbrainz_token') or '')
 LB_CUTOVER = int(config.get('listenbrainz_cutover') or 0)
-lb_alerts = ListenBrainzAlerts('/data/listenbrainz-alert.json', log=log) if LB_CUTOVER else None
+lb_alerts = ListenBrainzAlerts('/data/listenbrainz-alert.json', log=log) if LB_TOKEN or LB_CUTOVER else None
 
 
-# --- LAST.FM SETUP ---
-lastfm_network = None
-if not CALIBRATION_MODE and LFM_USER and LFM_PASS and LFM_KEY and LFM_SECRET:
-    try:
-        lastfm_network = pylast.LastFMNetwork(
-            api_key=LFM_KEY,
-            api_secret=LFM_SECRET,
-            username=LFM_USER,
-            password_hash=pylast.md5(LFM_PASS)
-        )
-        log("✅ Last.fm integration initialized.")
-    except Exception as e:
-        log(f"🚨 Last.fm initialization failed: {e}")
+# Legacy account name is read only as a migration fallback for attribution.
+LB_USERNAME = str(config.get("listenbrainz_username") or config.get("lastfm_username") or "").strip()
 
 source_reporter = None
 if config.get("listening_analytics_url") and config.get("listening_analytics_token"):
@@ -39,7 +27,7 @@ if config.get("listening_analytics_url") and config.get("listening_analytics_tok
         source_reporter = SourceReporter(
             "/data/listening-source-pending.sqlite3",
             config["listening_analytics_url"], config["listening_analytics_token"],
-            LFM_USER, log)
+            LB_USERNAME, log)
         source_reporter.start()
     except Exception as exc:
         log(f"Listening Analytics connection unavailable ({type(exc).__name__}). Check its URL and token settings.")
@@ -47,49 +35,31 @@ if config.get("listening_analytics_url") and config.get("listening_analytics_tok
 
 
 def lastfm_enabled():
-    return lastfm_network is not None or bool(globals().get('LB_CUTOVER'))
+    # Compatibility name used by existing runtime callers.
+    return bool(LB_TOKEN or LB_CUTOVER)
 
 
 def scrobble_to_lastfm(artist, title, start_timestamp, album=None):
-    """Route by track start timestamp, not retry time; preserve source reporting."""
-    if globals().get("LB_CUTOVER", 0) and start_timestamp >= LB_CUTOVER:
-        if not LB_TOKEN:
-            log("ListenBrainz token missing; listen remains queued.")
-            if lb_alerts:
-                lb_alerts.failure(immediate=True)
-            return False
-        try:
-            report = submit_listenbrainz(LB_TOKEN, artist, title, start_timestamp, album)
-        except Exception as exc:
-            log(f"ListenBrainz submission failed ({type(exc).__name__}).")
-            if lb_alerts:
-                lb_alerts.failure(immediate=isinstance(exc, ListenBrainzAuthError))
-            return False
-        log(f"Successfully submitted to ListenBrainz: {title} by {artist}")
+    """Submit queued vinyl listens exclusively to ListenBrainz."""
+    if not LB_TOKEN:
+        log("ListenBrainz token missing; listen remains queued.")
         if lb_alerts:
-            lb_alerts.success()
-        if source_reporter:
-            try:
-                source_reporter.enqueue(report)
-            except Exception as exc:
-                log(f"Could not queue vinyl attribution ({type(exc).__name__}).")
-        return True
-    if not lastfm_network:
+            lb_alerts.failure(immediate=True)
         return False
     try:
-        report = submit_scrobble(lastfm_network, artist, title, start_timestamp, album)
-        if report is None:
-            log(f"Last.fm ignored the scrobble: {title} by {artist}")
-            return False
+        report = submit_listenbrainz(LB_TOKEN, artist, title, start_timestamp, album)
     except Exception as exc:
-        log(f"Last.fm scrobble failed ({type(exc).__name__}).")
+        log(f"ListenBrainz submission failed ({type(exc).__name__}).")
+        if lb_alerts:
+            lb_alerts.failure(immediate=isinstance(exc, ListenBrainzAuthError))
         return False
-    log(f"🎵 Successfully scrobbled to Last.fm: {title} by {artist}")
+    log(f"Successfully submitted to ListenBrainz: {title} by {artist}")
+    if lb_alerts:
+        lb_alerts.success()
     if source_reporter:
         try:
             source_reporter.enqueue(report)
         except Exception as exc:
-            # Last.fm already accepted it. Never resubmit because reporting failed.
             log(f"Could not queue vinyl attribution ({type(exc).__name__}).")
     return True
 
@@ -147,46 +117,6 @@ def _duration_from_rows(rows, title, artist, album=None, provider=None):
                 f"{min(durations):.1f}s to {max(durations):.1f}s for {title} - {artist}; refusing to guess.")
         return 0.0
     return durations[0]
-
-
-def _lastfm_track_duration(title, artist, album=None):
-    if not LFM_KEY or (globals().get("LB_CUTOVER", 0) and time.time() >= LB_CUTOVER):
-        log(f"🔎 Duration Last.fm skipped for {title} - {artist}: no API key configured.")
-        return 0.0
-    response = None
-    try:
-        response = requests.get("https://ws.audioscrobbler.com/2.0/", params={
-            "method": "track.getInfo", "api_key": LFM_KEY, "artist": artist,
-            "track": title, "autocorrect": 0, "format": "json",
-        }, timeout=5)
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict):
-            log(f"🔎 Duration Last.fm: invalid response for {title} - {artist}.")
-            return 0.0
-        if payload.get("error"):
-            code = payload.get("error")
-            code = code if isinstance(code, int) else "unspecified"
-            log(f"🔎 Duration Last.fm: API error code {code} for {title} - {artist}.")
-            return 0.0
-        track = payload.get("track")
-        if not isinstance(track, dict):
-            log(f"🔎 Duration Last.fm: no track metadata returned for {title} - {artist}.")
-            return 0.0
-        credit = track.get("artist") or {}
-        name = credit.get("name") if isinstance(credit, dict) else credit
-        release = track.get("album") or {}
-        release_name = release.get("title") if isinstance(release, dict) else ""
-        return _duration_from_rows([{
-            "trackName": track.get("name"), "artistName": name,
-            "trackTimeMillis": track.get("duration"), "collectionName": release_name,
-        }], title, artist, album, provider="Last.fm")
-    except (requests.RequestException, ValueError, TypeError) as error:
-        # Never print request URLs or exceptions containing the API key.
-        status = getattr(response, "status_code", None)
-        reason = f"HTTP {status}" if isinstance(status, int) and status >= 400 else type(error).__name__
-        log(f"⚠️ Duration Last.fm failed for {title} - {artist}: {reason}.")
-        return 0.0
 
 
 def _musicbrainz_duration_rows(payload, diagnostics=None):
@@ -309,7 +239,7 @@ def get_track_duration(title, artist, adamid=None, album=None):
             status = getattr(response, "status_code", None)
             reason = f"HTTP {status}" if isinstance(status, int) and status >= 400 else type(error).__name__
             log(f"⚠️ Duration Apple {label} failed for {title} - {artist}: {reason}.")
-    for provider, lookup in (("Last.fm", _lastfm_track_duration), ("MusicBrainz", _musicbrainz_track_duration)):
+    for provider, lookup in (("MusicBrainz", _musicbrainz_track_duration),):
         duration = lookup(title, artist, album)
         if duration > 0:
             if len(_duration_cache) >= 256:

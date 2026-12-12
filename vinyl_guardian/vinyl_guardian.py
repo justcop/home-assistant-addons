@@ -548,7 +548,7 @@ def _track_id(track):
 def _track_duration(match):
     duration = float((match or {}).get("duration") or 0.0)
     if duration <= 0 and match:
-        log(f"⏱️ Shazam supplied no usable duration for {_track_id(match)}; trying Apple, Last.fm and MusicBrainz.")
+        log(f"⏱️ Shazam supplied no usable duration for {_track_id(match)}; trying Apple and MusicBrainz.")
         duration = float(get_track_duration(
             match.get("title", ""),
             match.get("artist", ""),
@@ -762,7 +762,7 @@ def _send_scrobble(track, mark_current=False):
     if not event_id:
         return False
     already_delivered = scrobble_dispatcher.is_sent(event_id)
-    # Set delivery metadata before waking the worker so a very fast Last.fm
+    # Set delivery metadata before waking the worker so a very fast ListenBrainz submission
     # response cannot beat the current-track bookkeeping.
     track["scrobble_fired"] = True
     track["scrobble_queued"] = not already_delivered
@@ -786,7 +786,7 @@ def _send_scrobble(track, mark_current=False):
     if mqtt_client.is_connected():
         mqtt_client.publish(
             "vinyl_guardian/scrobble_status",
-            "Queued for Last.fm ⏳",
+            "Queued for ListenBrainz ⏳",
             retain=True,
         )
     return True
@@ -2166,7 +2166,7 @@ def listen_and_identify():
                             elif not scrobble_identity_confident(current_track) or not scrobble_is_eligible(current_track, physical_now_for_scrobble):
                                 scrob_str = "Eligible · confirming identity ⚖️"
                             elif not lastfm_enabled():
-                                scrob_str = "Last.fm disabled"
+                                scrob_str = "ListenBrainz disabled"
                             else:
                                 scrob_str = "Queueing scrobble…"
                     else:

@@ -206,7 +206,7 @@ class LastFmImporter:
             self.jobs[account_id] = job
             store.set_setting('listenbrainz_import_status', job)
         worker = threading.Thread(target=self._run, args=(account_id, store, musicbrainz,
-                                  selected, enabled, job['id'], on_complete), name='audioshelf-lastfm-import',
+                                  selected, enabled, job['id'], on_complete), name='audioshelf-listenbrainz-import',
                                   daemon=True)
         worker.start()
         return dict(job)

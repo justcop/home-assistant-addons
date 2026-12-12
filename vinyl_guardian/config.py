@@ -61,10 +61,6 @@ MQTT_PORT = config.get("mqtt_port", 1883)
 MQTT_USER = config.get("mqtt_user", "")
 MQTT_PASS = config.get("mqtt_password", "")
 
-LFM_USER = config.get("lastfm_username", "")
-LFM_PASS = config.get("lastfm_password", "")
-LFM_KEY = config.get("lastfm_api_key", "")
-LFM_SECRET = config.get("lastfm_api_secret", "")
 
 adv = config.get("advanced", {})
 

@@ -940,7 +940,7 @@ function lastfmJobSummary(job){
 async function loadLastfmSettings(){
   const element=document.querySelector('#lastfm-settings');if(!element)return;
   try{
-    const result=await api('lastfm/status');
+    const result=await api('listenbrainz/status');
     if(!element.isConnected)return;
     element.innerHTML=result.connected?
       '<p>Connected to <strong>'+escapeHtml(result.username)+'</strong>. ListenBrainz will not change your scrobbles.</p>'+
@@ -967,7 +967,7 @@ function updateLastfmList(){
 async function openLastfmBrowse(period='overall'){
   lastfmPeriod=period;lastfmFilter='';
   showModal('<h2>Import your ListenBrainz albums</h2><p>Loading listening history…</p>');
-  const response=await api('lastfm/albums?period='+encodeURIComponent(period));
+  const response=await api('listenbrainz/albums?period='+encodeURIComponent(period));
   lastfmRows=response.albums;
   lastfmSelected=new Set(lastfmRows.filter(a=>!a.on_shelf).slice(0,100).map(a=>a.id));
   if(!modal.open)return;
@@ -985,7 +985,7 @@ function pollLastfm(){
   async function tick(){
     lastfmPollHandle=null;
     try{
-      const response=await api('lastfm/status');
+      const response=await api('listenbrainz/status');
       const progress=document.querySelector('#lastfm-progress');
       if(progress)progress.innerHTML=lastfmJobSummary(response.job);
       const settings=document.querySelector('#lastfm-settings .lastfm-progress');
@@ -1382,7 +1382,7 @@ document.addEventListener('submit',async event=>{
   try {
     const data=new FormData(form);
     if(form.id==='lastfm-connect-form'){
-      await api('lastfm/connect','POST',{username:String(data.get('username')).trim()});
+      await api('listenbrainz/connect','POST',{username:String(data.get('username')).trim()});
       await loadLastfmSettings();toast('ListenBrainz connected.');return;
     }
     if(form.matches('[data-account-form]')){
@@ -1624,13 +1624,13 @@ document.addEventListener('click',async event=>{
       const panel=document.querySelector('#lastfm-settings');if(panel)panel.innerHTML=
       '<form id="lastfm-connect-form"><label>ListenBrainz username<input name="username" maxlength="128" required></label><button class="primary">Connect ListenBrainz</button></form>';
     }
-    if(action==='lastfm-disconnect'){if(confirm('Disconnect ListenBrainz? Albums already on your shelf will stay.')){await api('lastfm/disconnect','POST');await loadLastfmSettings();}}
+    if(action==='lastfm-disconnect'){if(confirm('Disconnect ListenBrainz? Albums already on your shelf will stay.')){await api('listenbrainz/disconnect','POST');await loadLastfmSettings();}}
     if(action==='lastfm-browse')await openLastfmBrowse(lastfmPeriod);
     if(action==='lastfm-pick'){lastfmSelected=new Set(lastfmVisible().filter(a=>!a.on_shelf).slice(0,Number(button.dataset.count)).map(a=>a.id));updateLastfmList();}
     if(action==='lastfm-import'){
       const chosen=[...lastfmSelected];
       if(!chosen.length||chosen.length>250)throw new Error('Choose 1 to 250 albums per batch.');
-      const result=await api('lastfm/import','POST',{ids:chosen,period:lastfmPeriod});
+      const result=await api('listenbrainz/import','POST',{ids:chosen,period:lastfmPeriod});
       modalContent.innerHTML='<h2>Adding familiar albums</h2><div id="lastfm-progress">'+lastfmJobSummary(result.job)+'</div><p>Unambiguous albums will appear on your shelf as they are processed. Background Spotify matching follows automatically once the import finishes. Review the original tracklist before first playback.</p>';
       pollLastfm();
     }

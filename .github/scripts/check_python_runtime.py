@@ -14,7 +14,7 @@ modules = {
     'money_locations': ['sqlite3', 'ssl', 'zoneinfo', 'server'],
     'music_video_companion': ['websocket', 'ssl', 'server'],
     'work_audit': ['flask', 'paho.mqtt.client', 'websocket', 'app'],
-    'vinyl_guardian': ['audioop', 'numpy', 'alsaaudio', 'paho.mqtt.client', 'requests', 'pylast', 'shazamio'],
+    'vinyl_guardian': ['audioop', 'numpy', 'alsaaudio', 'paho.mqtt.client', 'requests', 'shazamio'],
 }[addon]
 for name in modules:
     print(f'Checking {name} in a fresh process', flush=True)
