@@ -9,7 +9,7 @@ import requests
 from .errors import AppError
 from .release_filters import DEFAULT_FILTERS, VIDEO_FORMATS, filter_description, matches_filters, preference_rank
 
-BAD_EDITION = re.compile(r'bonus|deluxe|expanded|anniversary|collector|remaster|special edition|limited edition', re.I)
+BAD_EDITION = re.compile(r'bonus|deluxe|expanded|anniversary|collector|special edition|limited edition', re.I)
 EXCLUDED_TYPES = {'Compilation', 'Live', 'Remix', 'Soundtrack', 'Demo', 'DJ-mix', 'Mixtape/Street',
                   'Interview', 'Spokenword', 'Audiobook', 'Audio drama', 'Field recording'}
 
@@ -73,14 +73,30 @@ def original_release_candidates(releases, original_date, filters):
     """
     if not releases:
         return []
-    ordered = sorted(releases, key=lambda r: release_rank(r, original_date, filters))
+    # Region and format are preferences, not evidence that a much later
+    # expanded pressing defines the original album. Keep explicit filters,
+    # but rank original-era releases ahead of reissues for automatic selection.
+    def original_rank(release):
+        rank = release_rank(release, original_date, filters)
+        return (rank[0], rank[2] > 2, *rank[1:])
+
+    ordered = sorted(releases, key=original_rank)
+    reference = standard_release_reference(releases, original_date)
+    if reference:
+        standard = [r for r in ordered
+                    if not EXPANSION.search((r.get('title') or '') + ' ' +
+                                            (r.get('disambiguation') or ''))
+                    and release_summary_track_count(r) == reference['track_count']]
+        if standard:
+            return standard + [r for r in ordered if r not in standard]
     primary = (bool(BAD_EDITION.search(ordered[0].get('title', '') + ' ' +
                                         ordered[0].get('disambiguation', ''))),
                preference_rank(ordered[0], filters)[0])
     group = [r for r in ordered
              if (bool(BAD_EDITION.search(r.get('title', '') + ' ' +
                                           r.get('disambiguation', ''))),
-                 preference_rank(r, filters)[0]) == primary]
+                 preference_rank(r, filters)[0]) == primary
+             and original_rank(r)[1] == original_rank(ordered[0])[1]]
     counts = [release_summary_track_count(r) for r in group]
     frequencies = Counter(count for count in counts if count is not None and 2 <= count <= 100)
     if not frequencies:

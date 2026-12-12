@@ -61,14 +61,16 @@ def test_normalization_keeps_meaningful_version_labels():
     assert normalize('Closing - Live',True)=='closing live'
 
 
-def test_latest_labelled_remaster_wins_even_with_bonus_tracks(application):
+def test_standard_remaster_beats_expanded_but_latest_clean_remaster_wins(application):
     album=application.extensions['store'].album(ALBUM)
     def edition(year,identifier,bonus=False):
         tracks=[spotify_track(f'Opening - Remastered {year}','a'*22),spotify_track(f'Closing - Remastered {year}','b'*22,240000)]
         if bonus:tracks.append(spotify_track('Bonus demo','c'*22))
         return {'id':identifier*22,'name':f'The Album (Remastered {year})','release_date':str(year),'all_tracks':tracks}
     old=edition(2009,'o');new=edition(2022,'n',True)
-    assert candidate(album,new)['score']>candidate(album,old)['score']
+    clean_new=edition(2022,'c')
+    assert candidate(album,clean_new)['score']>candidate(album,old)['score']
+    assert candidate(album,old)['score']>candidate(album,new)['score']
     assert candidate(album,new)['verified']==2
     assert [t['spotify_id'] for t in candidate(album,new)['mappings']]==['a'*22,'b'*22]
 

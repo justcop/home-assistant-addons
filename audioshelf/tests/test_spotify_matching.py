@@ -494,3 +494,16 @@ def test_background_picks_stable_winner_for_equally_ranked_distinct_recordings(a
     from conftest import RELEASE
     assert result == (RELEASE, min(first['id'], second['id']))
     assert issue is None
+
+
+def test_verified_automatic_expansion_is_rechecked_but_manual_choices_are_not():
+    from app.spotify_matching import repair_candidate
+    base={'on_shelf':True,'spotify_album_id':'a'*22,
+          'spotify_album_name':'The Album (10th Anniversary Deluxe Edition)',
+          'tracks':[{'spotify_id':'b'*22,'verified':True,'method':'automatic'}],
+          'canonical_reviewed':False}
+    assert repair_candidate(base)
+    assert not repair_candidate({**base,'canonical_reviewed':True})
+    assert not repair_candidate({**base,'playback_sides':[1,2]})
+    assert not repair_candidate({**base,'tracks':[{**base['tracks'][0],'method':'manual'}]})
+    assert not repair_candidate({**base,'spotify_album_name':'The Album (2009 Remaster)'})

@@ -506,11 +506,16 @@ def candidate(album, source):
     clean_title = normalize(album['title']) == normalize(source['name'])
     preferred_year = edition_year(source,mappings)
     quality = sum(m['score'] for m in mappings)/max(1,len(mappings))
-    # Completeness wins first, then the latest explicitly labelled remaster or dated mix.
-    # A recent upload/reissue date alone is not evidence of a new mastering.
-    score = verified*1000000000000 + matched*1000000000 + preferred_year*10000 + quality
+    # Completeness wins first. Among complete mappings prefer a source with
+    # no surplus tracks, then the latest explicitly labelled mastering/mix.
+    # A recent upload date alone is not evidence of a new mastering.
+    # The expanded edition remains a valid fallback; only canonical tracks play.
+    extra_tracks = max(0, len(source['all_tracks']) - len(mappings))
+    score = (verified*1000000000000 + matched*1000000000
+             + (100000000 if not extra_tracks else 0)
+             + preferred_year*10000 + quality)
     score += 30*clean_title + 10*(source.get('release_date','')[:4] == album['release_date'][:4])
-    score -= min(20, max(0, len(source['all_tracks'])-len(mappings)))
+    score -= min(20, extra_tracks)
     return {'id':source['id'], 'name':source['name'], 'release_date':source.get('release_date',''),
             'edition_year':preferred_year, 'track_count':len(source['all_tracks']), 'matched':matched, 'verified':verified,
             'score':score, 'mappings':mappings, 'url':'https://open.spotify.com/album/'+source['id']}

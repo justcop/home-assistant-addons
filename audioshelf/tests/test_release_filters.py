@@ -249,3 +249,31 @@ def test_no_country_preference_uses_date_and_format_equally_for_all_countries():
     assert min([australian, japanese], key=lambda r: release_rank(r, '2007', filters))['id'] == 'jp'
     for release in (japanese, australian):
         assert release_rank(release, '2007') == release_rank(release, '2007', DEFAULT_FILTERS)
+
+
+def test_original_era_reference_beats_later_preferred_country_expansion():
+    from app.musicbrainz import original_release_candidates
+    def summary(identifier, country, date, count, title='The Album'):
+        return {**edition(country, identifier=identifier, date=date,
+                          media=[{'format':'CD','position':1,'track-count':count}]),
+                'title':title}
+    original = [summary('original-us','US','2006-10-20',14),
+                summary('original-xw','XW','2006-10-23',14)]
+    reissues = [summary('later-gb-'+str(i),'GB','2016-09-23',24)
+                for i in range(4)]
+    remaster = summary('remaster','GB','2009-09-09',14,'The Album (2009 Remaster)')
+    ranked = original_release_candidates(reissues+original+[remaster],'2006',DEFAULT_FILTERS)
+    assert {r['id'] for r in ranked[:3]} == {'original-us','original-xw','remaster'}
+    assert ranked[0]['id'] in {'original-us','original-xw'}
+
+
+def test_corroborated_original_double_album_is_not_truncated():
+    from app.musicbrainz import original_release_candidates
+    def summary(identifier, date, counts):
+        return edition(identifier=identifier,date=date,media=[
+            {'format':'CD','position':i,'track-count':count}
+            for i,count in enumerate(counts,1)])
+    originals=[summary('a','2006-01-01',[12,12]),summary('b','2006-01-02',[12,12])]
+    abridged=summary('c','2010-01-01',[12])
+    assert {r['id'] for r in original_release_candidates(
+        [abridged]+originals,'2006',DEFAULT_FILTERS)[:2]}=={'a','b'}
