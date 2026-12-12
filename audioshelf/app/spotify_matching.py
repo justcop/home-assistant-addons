@@ -428,9 +428,20 @@ class SpotifyMatching:
                     raise
                 skipped += 1
                 continue
-            if reference_only and len(probe['tracks']) != reference['track_count']:
-                skipped += 1
-                continue
+            if reference_only:
+                if len(probe['tracks']) != reference['track_count']:
+                    skipped += 1
+                    continue
+                # Corroborated length alone does not establish the musical
+                # identity of a regional variant. Require substantial ordered
+                # overlap, allowing a separately indexed hidden track.
+                prior = [normalize(t['title'], True) for t in album['tracks']]
+                proposed = [normalize(t['title'], True) for t in probe['tracks']]
+                overlap = sum(block.size for block in
+                              SequenceMatcher(None, prior, proposed, autojunk=False).get_matching_blocks())
+                if overlap < .85 * len(proposed):
+                    skipped += 1
+                    continue
             if reference and len(probe['tracks']) > reference['track_count']:
                 skipped += 1
                 continue
