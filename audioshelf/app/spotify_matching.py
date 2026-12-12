@@ -14,10 +14,10 @@ from .errors import AppError
 from difflib import SequenceMatcher
 
 from .matching import candidate, normalize
-from .musicbrainz import original_release_candidates, release_summary_track_count, standard_release_reference
+from .musicbrainz import EXPANSION, original_release_candidates, release_summary_track_count, standard_release_reference
 
 LOG = logging.getLogger('audioshelf.spotify_matching')
-ATTEMPTS = 'spotify_matching_attempts_v7'
+ATTEMPTS = 'spotify_matching_attempts_v8'
 FAILURES = 'spotify_matching_failures_v1'
 STATUS = 'spotify_matching_status_v1'
 PAUSE_UNTIL = 'spotify_matching_pause_until_v1'
@@ -29,10 +29,26 @@ def eligible(album):
         all(track.get('spotify_id') and track.get('verified') for track in album['tracks']))
 
 
+def repair_candidate(album):
+    """Recheck verified automatic expanded editions, never manual selections.
+
+    This is deliberately only a candidate for a read-only comparison; a
+    shorter corroborated and completely playable original is required before
+    the existing working edition can be replaced.
+    """
+    return (bool(album.get('on_shelf') or album.get('in_listening_pile'))
+            and not eligible(album) and bool(album.get('tracks'))
+            and not album.get('canonical_reviewed') and not album.get('playback_sides')
+            and not any(t.get('method') == 'manual' for t in album['tracks'])
+            and bool(EXPANSION.search((album.get('spotify_album_name') or '') + ' ' +
+                                      (album.get('release_label') or ''))))
+
+
 def signature(album, market):
     # Retry on a new canonical release, corrections to the tracklist or changes
     # in manual mappings. Do not repeatedly poll a failed unchanged album.
-    data = [market, album.get('release_id'), bool(album.get('canonical_reviewed')), [
+    data = [market, album.get('release_id'), album.get('spotify_album_id'),
+            bool(album.get('canonical_reviewed')), album.get('playback_sides'), [
         (t.get('title'), t.get('recording_id'), t.get('duration_ms'),
          t.get('method') if t.get('method') == 'manual' else '',
          t.get('spotify_id') if t.get('method') == 'manual' else '')
@@ -176,7 +192,7 @@ class SpotifyMatching:
         ids.update(row['id'] for row in store.albums(pile=True))
         for album_id in sorted(ids):
             album = store.album(album_id)
-            if not eligible(album):
+            if not (eligible(album) or repair_candidate(album)):
                 continue
             if force or attempted.get(album['id']) != signature(album, spotify.market):
                 result.append(album['id'])
@@ -265,16 +281,20 @@ class SpotifyMatching:
                 return
             try:
                 album = store.album(album_id)
-                if not eligible(album):
+                repair_only = repair_candidate(album)
+                if not (eligible(album) or repair_only):
                     outcome, issue = 'skipped', None
                 else:
                     # Manual choices and user-reviewed MusicBrainz pressings do
                     # not bypass the complete Spotify match requirement.
                     # Search official alternatives before invalidating either.
-                    verified, issue = self._find_verified_edition(album, playable)
+                    if repair_only:
+                        verified, issue = self._find_verified_edition(album, playable, reference_only=True)
+                    else:
+                        verified, issue = self._find_verified_edition(album, playable)
                     with store.catalogue_lock:
                         fresh = store.album(album_id)
-                        if (not eligible(fresh) or
+                        if (not (repair_candidate(fresh) if repair_only else eligible(fresh)) or
                                 signature(fresh, spotify.market) != signature(album, spotify.market)):
                             outcome, issue = 'skipped', None
                         elif verified:
@@ -288,6 +308,10 @@ class SpotifyMatching:
                             playable.select(album_id, release_id, spotify_id,
                                             reviewed=still_reviewed)
                             outcome, issue = 'matched', None
+                        elif repair_only:
+                            # An existing fully playable edition is never erased by
+                            # a speculative repair, an ambiguous reference or a failed match.
+                            outcome, issue = 'skipped', None
                         else:
                             # No tracklist, including a manually selected or
                             # previously reviewed one, is valid without an
@@ -361,7 +385,7 @@ class SpotifyMatching:
                    enabled=enabled, automatic=True)
 
     @staticmethod
-    def _find_verified_edition(album, playable):
+    def _find_verified_edition(album, playable, reference_only=False):
         """Find one complete original tracklist without writing speculative tracks.
 
         Search alternate official, permitted MusicBrainz releases on the
@@ -373,6 +397,8 @@ class SpotifyMatching:
         mb = playable.musicbrainz
         releases = mb.releases(album['id'])
         reference = standard_release_reference(releases, album.get('release_date', ''))
+        if reference_only and (not reference or len(album['tracks']) <= reference['track_count']):
+            return None, None
         candidates = original_release_candidates(
             releases, album.get('release_date', ''),
             playable.store.release_filters(album['id']))
@@ -384,6 +410,11 @@ class SpotifyMatching:
             if examined >= 80:
                 break
             count = release_summary_track_count(release)
+            if reference_only and (EXPANSION.search((release.get('title') or '') + ' ' +
+                                                    (release.get('disambiguation') or ''))
+                                   or (count is not None and count != reference['track_count'])):
+                skipped += 1
+                continue
             if reference and count is not None and count > reference['track_count']:
                 skipped += 1
                 continue
@@ -397,6 +428,20 @@ class SpotifyMatching:
                     raise
                 skipped += 1
                 continue
+            if reference_only:
+                if len(probe['tracks']) != reference['track_count']:
+                    skipped += 1
+                    continue
+                # Corroborated length alone does not establish the musical
+                # identity of a regional variant. Require substantial ordered
+                # overlap, allowing a separately indexed hidden track.
+                prior = [normalize(t['title'], True) for t in album['tracks']]
+                proposed = [normalize(t['title'], True) for t in probe['tracks']]
+                overlap = sum(block.size for block in
+                              SequenceMatcher(None, prior, proposed, autojunk=False).get_matching_blocks())
+                if overlap < .85 * len(proposed):
+                    skipped += 1
+                    continue
             if reference and len(probe['tracks']) > reference['track_count']:
                 skipped += 1
                 continue

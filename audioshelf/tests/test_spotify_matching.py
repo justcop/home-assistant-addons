@@ -494,3 +494,87 @@ def test_background_picks_stable_winner_for_equally_ranked_distinct_recordings(a
     from conftest import RELEASE
     assert result == (RELEASE, min(first['id'], second['id']))
     assert issue is None
+
+
+def test_verified_automatic_expansion_is_rechecked_but_manual_choices_are_not():
+    from app.spotify_matching import repair_candidate
+    base={'on_shelf':True,'spotify_album_id':'a'*22,
+          'spotify_album_name':'The Album (10th Anniversary Deluxe Edition)',
+          'tracks':[{'spotify_id':'b'*22,'verified':True,'method':'automatic'}],
+          'canonical_reviewed':False}
+    assert repair_candidate(base)
+    assert not repair_candidate({**base,'canonical_reviewed':True})
+    assert not repair_candidate({**base,'playback_sides':[1,2]})
+    assert not repair_candidate({**base,'tracks':[{**base['tracks'][0],'method':'manual'}]})
+    assert not repair_candidate({**base,'spotify_album_name':'The Album (2009 Remaster)'})
+
+
+def test_existing_expanded_album_repairs_to_original_with_hidden_track(application, monkeypatch):
+    from conftest import RELEASE, spotify_track
+    from app.musicbrainz import release_tracks
+    store = application.extensions['store']
+    mb = application.extensions['musicbrainz']
+    playable = application.extensions['playable_releases']
+    expanded_id = '11111111-1111-4111-8111-111111111111'
+    other_id = '22222222-2222-4222-8222-222222222222'
+    original_names = [f'Song {n}' for n in range(1,14)] + ['Blood (Hidden Track)']
+    bonus_names = [f'Bonus {n}' for n in range(1,12)]
+    def release(identifier, date, title, discs, country='GB'):
+        return {'id':identifier,'title':title,'status':'Official','date':date,
+                'country':country,'release-group':{'id':ALBUM},
+                'media':[{'position':disc,'format':'CD','track-count':len(titles),
+                          'tracks':[{'position':i,'title':name,'length':180000,
+                                     'recording':{'id':name,'title':name}}
+                                    for i,name in enumerate(titles,1)]}
+                         for disc,titles in enumerate(discs,1)]}
+    original = release(RELEASE,'2007-04-18','The Album',[original_names],'US')
+    second = release(other_id,'2007-04-19','The Album',[original_names],'GB')
+    expanded = release(expanded_id,'2017-04-18','The Album (Anniversary Edition)',
+                       [original_names[:-1],bonus_names])
+    releases = [expanded, original, second]
+    monkeypatch.setattr(mb,'releases',lambda album_id:releases)
+    monkeypatch.setattr(mb,'get',lambda entity,params=None:
+                        next(r for r in releases if entity=='release/'+r['id']))
+    def source(identifier, name, date, titles):
+        return {'id':identifier*22,'name':name,'release_date':date,
+                'all_tracks':[spotify_track(title,f'{i:02d}'*10+identifier*2,180000)
+                              for i,title in enumerate(titles,1)]}
+    expanded_spotify = source('e',expanded['title'],'2017-04-18',original_names+bonus_names)
+    clean_spotify = source('c','The Album','2007-04-18',original_names)
+    class SpotifyFixture:
+        connected=True
+        market='GB'
+        def candidates(self,album,broad=False):
+            return [candidate(album,s) for s in (expanded_spotify,clean_spotify)]
+        def album(self,identifier):
+            return next(s for s in (expanded_spotify,clean_spotify) if s['id']==identifier)
+    spotify=SpotifyFixture()
+    playable.spotify=spotify
+    store.set_tracks(ALBUM,expanded,release_tracks(expanded))
+    store.mapping(ALBUM,candidate(store.album(ALBUM),expanded_spotify))
+    store.shelf(ALBUM,True)
+    assert store.album(ALBUM)['playable']
+    assert len(store.album(ALBUM)['tracks']) == 24
+    matcher=SpotifyMatching()
+    matcher.start('owner',store,spotify,playable)
+    assert completed(matcher,store)['matched']==1
+    saved=store.album(ALBUM)
+    assert saved['release_id'] in (RELEASE,other_id)
+    assert saved['spotify_album_id']==clean_spotify['id']
+    assert [t['title'] for t in saved['tracks']]==original_names
+    assert saved['playable'] and not saved['canonical_reviewed']
+
+
+def test_existing_expanded_album_is_retained_if_original_reference_is_ambiguous(application, monkeypatch):
+    store=application.extensions['store']
+    playable=application.extensions['playable_releases']
+    spotify=FakeSpotify({**source_album(),'name':'The Album (Anniversary Edition)'})
+    playable.spotify=spotify
+    store.shelf(ALBUM,True)
+    store.mapping(ALBUM,candidate(store.album(ALBUM),spotify.source))
+    before=store.album(ALBUM)
+    fake_original_releases(application,monkeypatch)
+    matcher=SpotifyMatching()
+    matcher.start('owner',store,spotify,playable)
+    assert completed(matcher,store)['skipped']==1
+    assert store.album(ALBUM)==before

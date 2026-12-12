@@ -41,6 +41,10 @@ jobs:
             audioshelf/tests/test_routes.py \
             audioshelf/tests/test_sticker_assets.py \
             audioshelf/tests/test_live_assets.py \
+            audioshelf/tests/test_matching.py \
+            audioshelf/tests/test_release_filters.py \
+            audioshelf/tests/test_spotify_matching.py \
+            audioshelf/tests/test_playable_releases.py \
             audioshelf/tests/test_lastfm_import.py
       - name: Full backend regressions (manual)
         if: github.event_name == 'workflow_dispatch'
