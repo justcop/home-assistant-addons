@@ -44,17 +44,31 @@ jobs:
           fi
           PIN="$(jq -r .latest /tmp/whatsapp-upstream-plan.json)"
           RISK="$(jq -r .risk /tmp/whatsapp-upstream-plan.json)"
-          BRANCH="bot/whatsapp-upstream-${PIN:0:12}"
-          existing="$(gh pr list --state open --json headRefName --jq '[.[]|select(.headRefName|startswith("bot/whatsapp-upstream-"))]|length')"
+          BASE="$(git rev-parse HEAD)"
+          BRANCH="bot/whatsapp-upstream-${PIN:0:12}-${BASE:0:12}"
+          existing="$(gh pr list --state open --base main --limit 1000 --json headRefName,isCrossRepository --jq '[.[]|select(.isCrossRepository == false)|select(.headRefName|startswith("bot/whatsapp-upstream-"))]|length')"
           if [ "$existing" -gt 0 ]; then
             echo "Upstream candidate already open; leaving it for review"; exit 0
           fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git checkout -b "$BRANCH"
+          # Resume interrupted runs only for the exact proposed tree on this base.
           git add whatsapp_mcp/Dockerfile
-          git commit -m "chore(whatsapp): pinned upstream ${PIN:0:12} [$RISK risk]"
-          git push origin "$BRANCH"
+          REMOTE="$(git ls-remote --heads origin "refs/heads/$BRANCH")"
+          if [ -n "$REMOTE" ]; then
+            git fetch --no-tags --depth=2 origin "refs/heads/$BRANCH"
+            HEAD_SHA="$(git rev-parse FETCH_HEAD)"
+            if [ "$(git show -s --format=%P "$HEAD_SHA")" != "$BASE" ] ||
+               [ "$(git rev-parse "$HEAD_SHA^{tree}")" != "$(git write-tree)" ]; then
+              echo "::error::Unexpected commits or files on $BRANCH. Preserving branch for review."
+              exit 1
+            fi
+            echo "Resuming existing candidate $HEAD_SHA"
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "chore(whatsapp): pinned upstream ${PIN:0:12} [$RISK risk]"
+            HEAD_SHA="$(git rev-parse HEAD)"
+            git push origin "HEAD:refs/heads/$BRANCH"
+          fi
           gh label create "whatsapp-upstream-high-risk" --color D93F0B --description "WhatsApp upstream needs privacy/compatibility review" --force
           gh label create "whatsapp-upstream-low-risk" --color 1D76DB --description "Docs/tests-only diff eligible for gated automatic approval" --force
           python - <<'PY'
@@ -76,11 +90,22 @@ jobs:
           ]
           open('/tmp/whatsapp-pr.md','w').write('\n'.join(lines)+'\n')
           PY
-          if ! gh pr create --base main --head "$BRANCH" --title \
-              "chore(whatsapp): upstream ${PIN:0:12} [$RISK risk]" \
-              --body-file /tmp/whatsapp-pr.md --label "whatsapp-upstream-${RISK}-risk"; then
-            echo "::error::Enable GitHub Actions PR creation in repository settings."
-            exit 1
+          TITLE="chore(whatsapp): upstream ${PIN:0:12} [$RISK risk]"
+          if ! gh pr create --base main --head "$BRANCH" --title "$TITLE" \
+              --body-file /tmp/whatsapp-pr.md --label "whatsapp-upstream-${RISK}-risk" 2>pr-error.log; then
+            cat pr-error.log >&2
+            grep -Fq 'GitHub Actions is not permitted to create or approve pull requests' pr-error.log || exit 1
+            # Keep repository permissions intact. A human-created PR triggers CI normally.
+            LABEL=whatsapp-upstream-action-needed
+            gh label create "$LABEL" --color D93F0B --description "WhatsApp upstream update needs manual action" --force
+            ISSUE="Open WhatsApp candidate PR for $BRANCH"
+            OPEN="$(gh issue list --state open --label "$LABEL" --limit 1000 --json title | jq --arg t "$ISSUE" 'any(.[]; .title == $t)')"
+            if [ "$OPEN" != true ]; then
+              echo "Actions cannot open PRs here. [Open the PR](https://github.com/$GH_REPO/compare/main...$BRANCH?expand=1), apply the whatsapp-upstream-${RISK}-risk label and close this issue. Wait for CI and review before merging." >> /tmp/whatsapp-pr.md
+              gh issue create --title "$ISSUE" --label "$LABEL" --body-file /tmp/whatsapp-pr.md
+            fi
+            echo "::warning::Waiting for manual PR creation for $BRANCH"
+            exit 0
           fi
           # GITHUB_TOKEN-created PRs do not fire pull_request workflows.
           # Explicit workflow_dispatch is permitted and executes full tests.
@@ -89,7 +114,7 @@ jobs:
           RUN_ID=""
           for attempt in {1..15}; do
             RUN_ID="$(gh run list --workflow whatsapp-mcp-tests.yml --branch "$BRANCH" \
-              --event workflow_dispatch --json databaseId --jq '.[0].databaseId // empty')"
+              --event workflow_dispatch --commit "$HEAD_SHA" --json databaseId --jq '.[0].databaseId // empty')"
             if [ -n "$RUN_ID" ]; then break; fi
             sleep 4
           done
@@ -98,7 +123,7 @@ jobs:
           fi
           gh run watch "$RUN_ID" --exit-status
           if [ "$RISK" = low ]; then
-            gh pr merge "$BRANCH" --squash --delete-branch
+            gh pr merge "$BRANCH" --match-head-commit "$HEAD_SHA" --squash --delete-branch
             # GITHUB_TOKEN merges do not emit push-triggered workflows.
             # Explicit dispatch publishes a tested image but never deploys HA.
             gh workflow run addon-delivery.yml --ref main
