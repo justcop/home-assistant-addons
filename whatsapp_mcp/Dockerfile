@@ -2,7 +2,7 @@
 # Package them into one HA app, with only the authenticated MCP proxy exposed.
 # Pin the commit: never build a floating main branch for a private-message service.
 FROM node:24-bookworm-slim AS build
-ARG UPSTREAM_COMMIT=5f19883b0d8e2f672d486aa6307f3e945b49532e
+ARG UPSTREAM_COMMIT=29b318ee73b97aa532dc589767af0ad687ca6927
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
