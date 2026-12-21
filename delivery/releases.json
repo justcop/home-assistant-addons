@@ -60,9 +60,9 @@
     "image": "ghcr.io/justcop/vikunja-chatgpt-bridge-{arch}"
   },
   "vinyl_guardian": {
-    "sha": "6975f5951ca6cccbcaf2ed18d69a0f8891bcb09c",
-    "compatibility": "b9156ee50f1f6fb57f4bb332ece7950a2be6cc987b24528edf1175b8f9076135",
-    "version": "5.10.27",
+    "sha": "b9caaba5eb71aab0ab0bd83852c5a13da1e72d4c",
+    "compatibility": "81414e0941289fce64f4e91140dedba470a99142cf52390e0f7801f89e960da0",
+    "version": "5.10.28",
     "image": "ghcr.io/justcop/vinyl-guardian-{arch}"
   },
   "whatsapp_mcp": {
