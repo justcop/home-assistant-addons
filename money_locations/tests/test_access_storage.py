@@ -82,6 +82,9 @@ class Login(unittest.TestCase):
         self.assertEqual(error.exception.code, code)
 
     def test_login_export_restart_logout_and_cookie(self):
+        self.denied("/api/documents/status")
+        self.denied("/api/documents/list", body={"category": "payslips"})
+        self.denied("/api/documents/start", code=403, body={}, headers={"X-Money-Request": "0"})
         for path in ('/api/state','/api/export','/api/csv','/api/backups','/api/backup?id=1','/api/moneyhub/status','/api/moneyhub/accounts','/api/moneyhub/transactions'):
             self.denied(path)
         self.denied('/api/moneyhub/login',body={'use_saved':True})

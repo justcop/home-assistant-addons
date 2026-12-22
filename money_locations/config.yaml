@@ -27,6 +27,9 @@ ports_description:
   8100/tcp: Optional Cloudflare Access Google SSO or password-protected web interface
 webui: http://[HOST]:[PORT:8100]
 options:
+  onedrive_client_id: ''
+  onedrive_payslips: ''
+  onedrive_pension_invoices: ''
   web_password: ''
   cloudflare_team_domain: ''
   cloudflare_audience: ''
@@ -40,6 +43,9 @@ options:
   trading212_isa_secret: ''
   trading212_isa_account: ''
 schema:
+  onedrive_client_id: str?
+  onedrive_payslips: str?
+  onedrive_pension_invoices: str?
   web_password: password?
   cloudflare_team_domain: str?
   cloudflare_audience: str?

@@ -541,7 +541,9 @@ async function route() {
       .querySelectorAll("nav a")
       .forEach((a) => a.classList.toggle("active", a.hash === "#" + page));
     let html;
-    if (page === "annual") {
+    if (page === "documents") {
+      html = documentsPage(await api("documents/status"));
+    } else if (page === "annual") {
       html = annualPage(await api("annual"));
     } else if (page === "spending") {
       html = spendingPage(await api("moneyhub/spending" + (parts[1] ? "?" + new URLSearchParams({month:parts[1]}) : "")));
@@ -565,6 +567,7 @@ async function route() {
     $("#view").innerHTML = html;
     colourInputs();
     bindForm();
+    if (page === "documents") bindDocuments();
     if (page === "moneyhub") bindMoneyhub();
   } catch (e) {
     error(e);
