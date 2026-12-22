@@ -21,6 +21,7 @@ from urllib.parse import urlsplit, parse_qs
 
 from model import blank_state, validate_state, new_snapshot, problems, report, all_reports, money, previous_snapshot
 
+from onedrive import OneDrive
 from moneyhub import Moneyhub, init_schema, export_data, restore_data, validate_export
 from cloudflare_access import CloudflareAccess, AccessDenied
 from trading212 import Trading212
@@ -298,12 +299,15 @@ class Handler(BaseHTTPRequestHandler):
                                  'configured': bool(self.server.password_hash) or self.server.local or self.server.access.enabled or self.ingress(),
                                  'provider': provider})
                 return
-            if path in ('/','/index.html','/app.js','/style.css','/icon.png','/moneyhub.js'):
+            if path in ('/','/index.html','/app.js','/style.css','/icon.png','/moneyhub.js','/documents.js'):
                 name='index.html' if path=='/' else path[1:]
                 self.reply(200,(ROOT/'static'/name).read_bytes(), mimetypes.guess_type(name)[0] or 'text/plain')
                 return
             if path.startswith('/api/') and not self.authenticated():
                 self.reply(401, {'error': 'Please log in to access your financial data.'})
+                return
+            if path == '/api/documents/status':
+                self.reply(200, self.server.drive.status())
                 return
             if path=='/api/moneyhub/status':
                 self.reply(200,self.server.moneyhub.status())
@@ -372,10 +376,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(401, {'error': 'Please log in to access your financial data.'})
                 return
             size=int(self.headers.get('Content-Length','0'))
-            limit = 8192 if path.startswith('/api/moneyhub/') else MAX_LOGIN_BODY if is_login else MAX_BODY
+            limit = 8192 if path.startswith(('/api/moneyhub/', '/api/documents/')) else MAX_LOGIN_BODY if is_login else MAX_BODY
             if not 0<size<=limit:
                 raise ValueError('Login request is too large.' if is_login else 'Upload must be between 1 byte and 100 MB.')
             data=json.loads(self.rfile.read(size),parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Invalid number.')))
+            if path.startswith('/api/documents/'):
+                operation = path.removeprefix('/api/documents/')
+                drive = self.server.drive
+                result = drive.documents(data.get('category')) if operation == 'list' else drive.action(operation)
+                self.reply(200, result)
+                return
             if is_login:
                 if self.cloudflare_mode() or self.ingress():
                     self.reply(403, {'error': 'Sign-in is managed by Cloudflare or Home Assistant.'})
@@ -503,10 +513,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(500,{'error':'The operation could not be saved. Your previous data is unchanged.'})
 
 
-def create_server(path, host='0.0.0.0', port=8099, local=False, password='', direct=False, moneyhub=None, access=None, trading212=None):
+def create_server(path, host='0.0.0.0', port=8099, local=False, password='', direct=False, moneyhub=None, access=None, trading212=None, drive=None):
     server=ThreadingHTTPServer((host,port),Handler)
     server.access=access if access is not None else CloudflareAccess({})
     server.store=Store(path)
+    server.drive=drive or OneDrive(path, {})
     server.moneyhub=moneyhub or Moneyhub(path)
     server.trading212=trading212 or Trading212()
     server.local=local
@@ -586,9 +597,9 @@ if __name__=='__main__':
     hub=Moneyhub(path,saved_email=options.get('lifestage_email',''),saved_password=options.get('lifestage_password',''))
     access=CloudflareAccess(options)
     t212=Trading212(options)
-    server=create_server(path,moneyhub=hub,host='127.0.0.1' if local else '0.0.0.0',port=int(os.environ.get('PORT','8099')),local=local,password=password,access=access,trading212=t212)
+    server=create_server(path,drive=OneDrive(path, options),moneyhub=hub,host='127.0.0.1' if local else '0.0.0.0',port=int(os.environ.get('PORT','8099')),local=local,password=password,access=access,trading212=t212)
     if not local and (password or access.enabled):
-        direct=create_server(path,port=8100,password=password,direct=True,moneyhub=server.moneyhub,access=access,trading212=t212)
+        direct=create_server(path,drive=server.drive,port=8100,password=password,direct=True,moneyhub=server.moneyhub,access=access,trading212=t212)
         threading.Thread(target=direct.serve_forever, daemon=True).start()
     threading.Thread(target=server.moneyhub.background_loop,daemon=True).start()
     print('Money Locations ready; database: '+str(path), flush=True)
