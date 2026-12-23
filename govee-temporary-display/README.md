@@ -157,3 +157,32 @@ The countdown watcher records valid titles while PS5 activity is playing, includ
 The small irreplaceable catalogue and preferences live in `/data/ps5_games.json`, included in the app's ordinary HA backup (restore the app data to recover settings). Artwork remains on the external storage drive and requires independent backup. Catalogue failures are exposed in countdown status and the games UI; existing timer rendering falls back to existing game matching. No user files are stored in the code overlay.
 
 Authenticated ingress: GET /api/games; POST /api/games/update with title, artwork_ids (ordered unique saved IDs), rotation_minutes.
+
+### Home Assistant event upload for original music animations
+
+An authenticated HA administrator/MCP client can fire the event
+`govee_pixel_studio_animation` with these data fields:
+
+- `request_id`: unique 8–64 character alphanumeric/hyphen/underscore string.
+  Reusing a successful ID returns the same saved artwork, without replacing it.
+- `name`: a human-readable name, 1–90 characters.
+- `frames_zlib_base64`: zlib-compressed 52×32 RGB frames, at 12 fps,
+  base64-encoded. The event limit is 250,000 base64 characters and the gallery
+  validates its existing 720-frame limit.
+- `play`: boolean (default true); `timeout`: seconds (default 30, max
+  1800 and the existing configured maximum).
+
+The app subscribes to just this event via the authenticated local HA Core
+event stream; no new public port, token or login is required. Save is
+create-only, using the existing validated external storage gallery. Playback
+requires an active lounge KEF, a powered-on panel, no video DreamView or PS5,
+and no manual/reactive or countdown display in progress. Music playback yields
+to an active game countdown, ends at the timeout and stops when those media
+conditions cease. Save still succeeds when playback is not appropriate.
+Read `sensor.govee_pixel_studio_artwork_bridge` for acknowledgement, matching
+the exact request ID; only `saved` or `playing` with the artwork ID confirms
+storage. It includes the last success time, connection state and a bounded
+error; failures of the stream or storage are reported in Home Assistant.
+Never put tokens or other secrets in an event. The GIF is saved in the
+existing external gallery and requires the same independent backup as other
+user artwork.

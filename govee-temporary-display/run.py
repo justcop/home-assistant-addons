@@ -2,6 +2,8 @@
 import base64
 import binascii
 import json
+import os
+import urllib.request
 import socket
 import threading
 import time
@@ -28,6 +30,154 @@ reactive = ReactiveController(opts, lock, state)
 ssh_key_path = opts.get('ssh_key_file', '/data/ssh/id_ed25519')
 public_key = ensure_ssh_key(ssh_key_path)
 countdown = CountdownBinding(lock, state)
+HA_ART_EVENT = "govee_pixel_studio_animation"
+HA_ART_STATUS = "sensor.govee_pixel_studio_artwork_bridge"
+HA_API = "http://supervisor/core/api"
+HA_ART_MAX_LINE = 350_000
+ha_art_status = {"connected": False}
+
+
+def ha_request(path, payload=None, timeout=5):
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        raise RuntimeError("Home Assistant API token unavailable")
+    req = urllib.request.Request(HA_API + path,
+        data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+        headers={"Authorization":"Bearer " + token,"Content-Type":"application/json"})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def ha_art_report(status, **fields):
+    ha_art_status.update(status=status, **fields)
+    try:
+        with ha_request("/states/" + HA_ART_STATUS, {
+            "state": status, "attributes": {"friendly_name":"Govee Pixel Studio artwork bridge",
+                                           **ha_art_status}}):
+            pass
+    except (OSError, RuntimeError):
+        pass
+
+
+def ha_art_notify(message=None, *, problem="upload"):
+    try:
+        action = "create" if message else "dismiss"
+        data = {"notification_id":"govee_pixel_studio_artwork_bridge_" + problem}
+        if message:
+            data.update(title="Govee Pixel Studio artwork bridge",message=message)
+        with ha_request("/services/persistent_notification/" + action, data):
+            pass
+    except (OSError, RuntimeError):
+        pass
+
+
+def ha_state(entity_id):
+    with ha_request("/states/" + entity_id) as response:
+        return json.load(response).get("state")
+
+
+def ha_music_allowed():
+    # Never take over another activity or a powered-off panel.
+    return (ha_state("switch.ps5_044_power") == "off"
+            and ha_state("light.govee_pixel_display") == "on"
+            and ha_state("switch.tv_backlight_dreamview") == "off"
+            and (ha_state("media_player.lsx_ii_lt_070a5b") == "playing"
+                 or ha_state("media_player.justin_lounge_kef_lsx_ii_lt") == "playing"))
+
+
+def handle_ha_artwork(data):
+    request_id = data.get("request_id") if isinstance(data,dict) else None
+    if not isinstance(request_id,str) or not 8 <= len(request_id) <= 64:
+        return
+    item = None
+    try:
+        if set(data) - {"request_id","name","frames_zlib_base64","timeout","play"}:
+            raise ValueError("Unsupported artwork request fields")
+        frames64 = data.get("frames_zlib_base64")
+        if not isinstance(frames64,str) or not 1 <= len(frames64) <= 250_000:
+            raise ValueError("Animation payload must be 1–250000 base64 characters")
+        timeout = data.get("timeout",30)
+        if type(timeout) is not int or not 1 <= timeout <= min(MAX_TIMEOUT,1800):
+            raise ValueError("Animation timeout must be 1–1800 seconds")
+        play = data.get("play",True)
+        if type(play) is not bool:
+            raise ValueError("play must be a boolean")
+        item = artwork_store.save({"name":data.get("name"),"frames_zlib_base64":frames64},
+                                  request_id=request_id)
+        shown = False
+        if play and ha_music_allowed():
+            frames = artwork_store.get_frames(item["id"])
+            # Recheck after storage and HA observations, before taking the display.
+            with lock:
+                if (not countdown.status.get("active")
+                    and (snapshot() is None or state.get("owner") == "ha_music")):
+                    state.update(frames=frames,fps=12.,loop=True,start=time.monotonic(),
+                                 expires=time.monotonic()+timeout,owner="ha_music")
+                    shown = True
+        ha_art_report("playing" if shown else "saved",request_id=request_id,
+                      artwork_id=item["id"],error=None,last_success=int(time.time()))
+        ha_art_notify()
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        # Do not log the supplied payload or expose e.g. a token from an HTTP error.
+        ha_art_report("error",request_id=request_id,artwork_id=item["id"] if item else None,
+                      error="Artwork request failed; check gallery storage and request format.")
+        if isinstance(exc,(OSError,RuntimeError)):
+            ha_art_notify("Artwork request could not finish. Check the Pixel Studio external storage "
+                          "and Home Assistant connection; the existing gallery is retained.")
+
+
+def ha_artwork_events():
+    failures=0
+    while True:
+        try:
+            with ha_request("/stream?restrict=" + HA_ART_EVENT,timeout=90) as stream:
+                if stream.headers.get_content_type() != "text/event-stream":
+                    raise ValueError("Unexpected HA event response")
+                ha_art_report("ready",connected=True)
+                established=False
+                # HA sends periodic ping lines. Ignore everything except the exact event.
+                while True:
+                    line=stream.readline(HA_ART_MAX_LINE+1)
+                    if not line:
+                        raise OSError("Home Assistant stream closed")
+                    if len(line)>HA_ART_MAX_LINE:
+                        raise ValueError("Artwork event exceeds size limit")
+                    if not line.startswith(b"data: "):
+                        continue
+                    raw=line[6:].strip()
+                    if not established:
+                        established=True
+                        failures=0
+                        ha_art_notify(problem="stream")
+                    if not raw.startswith(b"{"):
+                        continue
+                    event=json.loads(raw)
+                    if isinstance(event,dict) and event.get("event_type")==HA_ART_EVENT:
+                        handle_ha_artwork(event.get("data"))
+        except (OSError, RuntimeError, ValueError):
+            failures+=1
+            ha_art_report("disconnected",connected=False)
+            if failures==3:
+                ha_art_notify("The Home Assistant artwork event stream is unavailable. "
+                              "New remote artwork uploads will not be received. "
+                              "Check the app and Home Assistant connection.",problem="stream")
+            time.sleep(min(30,2**min(failures,5)))
+
+
+def ha_music_guard():
+    while True:
+        time.sleep(5)
+        with lock:
+            current = state.get("owner") == "ha_music"
+        if current:
+            try:
+                allowed=ha_music_allowed()
+            except (OSError,RuntimeError,ValueError):
+                allowed=False
+            if not allowed:
+                with lock:
+                    if state.get("owner") == "ha_music":
+                        clear()
+
 
 def clear():
     state.update(frames=(), start=0., expires=0., loop=False, owner="idle")
@@ -128,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                     max(0, round(state["expires"] - time.monotonic(), 1)) if frame is not None else 0,
                     "frame_count": len(state["frames"]), "fps": state["fps"], "loop": state["loop"],
                     "host": HOST, "width": WIDTH, "height": HEIGHT, "last_error": state["last_error"],
-                    "owner": state.get("owner", "idle")})
+                    "owner": state.get("owner", "idle"), "ha_artwork_bridge": dict(ha_art_status)})
         else:
             self.reply(404, {"error": "not found"})
 
@@ -283,5 +433,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": str(exc)})
 
 threading.Thread(target=sender, name="udp-sender", daemon=True).start()
+threading.Thread(target=ha_artwork_events, name="ha-artwork-events", daemon=True).start()
+threading.Thread(target=ha_music_guard, name="ha-music-guard", daemon=True).start()
 print(f"Govee pixel transport :8098 -> {HOST}:7777", flush=True)
 ThreadingHTTPServer(("0.0.0.0", 8098), Handler).serve_forever()

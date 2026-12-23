@@ -54,7 +54,7 @@ hr{border:0;border-top:1px solid #37415c;margin:16px 0}
 <body><main>
 <header>
  <div><div class="eyebrow">Govee H6631 · 52 × 32 LEDs</div><h1>Pixel Studio</h1><p>Crop and save artwork, then associate it with a game, song or anything else.</p></div>
- <div class="badges"><span class="badge" id="storageBadge">Checking storage…</span><span class="badge" id="displayBadge">Checking display…</span></div>
+ <div class="badges"><span class="badge" id="storageBadge">Checking storage…</span><span class="badge" id="displayBadge">Checking display…</span><span class="badge" id="haBridgeBadge">Checking HA artwork bridge…</span></div>
 </header>
 <div id="storageWarning" class="hidden" role="alert"></div>
 <div class="layout">
@@ -294,6 +294,11 @@ async function refreshLive(){
   const [display,c]=await Promise.all([api("status"),api("countdown/status")]);
   $("displayBadge").textContent=display.active?"Display active":"Display idle";
   $("displayBadge").className="badge "+(display.last_error?"warn":"");
+  const bridge=display.ha_artwork_bridge;
+  $("haBridgeBadge").textContent=!bridge?"HA artwork bridge unavailable":
+   "HA artwork bridge: "+(!bridge.connected?"disconnected":bridge.status||"ready");
+  $("haBridgeBadge").className="badge "+(!bridge||!bridge.connected||bridge.status==="error"?"warn":"");
+  $("haBridgeBadge").title=bridge?.error||"Remote originals are saved in the gallery."
   $("liveStatus").textContent="PS5 title: "+(c.game_title||"unknown")+" · Automatically selected: "+(c.selected_artwork_mode||"none")+
    " · Countdown: "+(c.active?"running":"inactive");
  }catch(e){$("displayBadge").textContent="Display unavailable";}
