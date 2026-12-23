@@ -213,3 +213,12 @@ track starts. Existing title-only song mappings remain a fallback.
 Artwork can be saved ahead of time; the session detects newly saved
 matches without replacing previous files. Unmatched tracks display the
 plain now-playing information instead of a previous track's artwork.
+
+A music session accepts optional boolean `overlay` (default true) and `cast`
+(default false). Set `overlay:false,cast:true` for clean pixel art and the
+Vinyl Guardian-compatible HA track, status, power and progress sensors on a
+separate cast view. Optional `fallback_mode` is a saved gallery artwork ID
+used while a song match is absent. `POST /api/artwork/save-batch` takes
+`{"items":[...]}` with up to 12 create-only normal artwork-save payloads,
+each with a unique retry-safe `request_id`. Each result is acknowledged
+individually; no artwork is displayed by the batch operation.
