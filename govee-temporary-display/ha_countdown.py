@@ -4,6 +4,8 @@ Reads two HA entity states through the Supervisor's authenticated local API.
 The template is stored in the add-on's /data, not in Home Assistant config.
 """
 import json
+import math
+from datetime import datetime
 import os
 import threading
 import time
@@ -38,6 +40,112 @@ FONT={
 "8":["111","101","111","101","111"],"9":["111","101","111","001","110"],
 ":":["0","1","0","1","0"]," ":["000"]*5,
 }
+
+# A 3x5 pixel lettering system remains readable at the physical 52x32 size.
+MUSIC_FONT = dict(FONT, **{".":["000","000","000","000","010"],
+                         "-":["000","000","111","000","000"],
+                         "/":["001","001","010","100","100"],
+                         "&":["010","101","010","101","011"],
+                         "'":["010","010","000","000","000"],
+                         "?":["110","001","010","000","010"]})
+
+
+def music_metadata(record, now_wall, now_mono, previous=None):
+    """Capture a live player snapshot and anchor its track clock to monotonic time."""
+    if not isinstance(record,dict) or record.get("state")!="playing":
+        return None
+    attr=record.get("attributes",{})
+    title=str(attr.get("media_title") or "").strip()[:200]
+    if not title:
+        return None
+    artist=str(attr.get("media_artist") or "Unknown artist").strip()[:200]
+    album=str(attr.get("media_album_name") or "Unknown album").strip()[:200]
+    key=(str(attr.get("media_content_id") or title),artist,title,album)
+    def number(value):
+        try:
+            n=float(value)
+            return n if math.isfinite(n) and n>=0 else None
+        except (TypeError,ValueError):
+            return None
+    pos=number(attr.get("media_position"))
+    duration=number(attr.get("media_duration"))
+    updated=attr.get("media_position_updated_at")
+    if pos is not None and isinstance(updated,str):
+        try:
+            stamp=datetime.fromisoformat(updated.replace("Z","+00:00"))
+            if stamp.tzinfo is not None:
+                pos+=max(0,now_wall-stamp.timestamp())
+        except (ValueError,OverflowError):
+            pass
+    elif pos is not None and previous and previous.get("key")==key and previous.get("raw_position")==pos:
+        pos=music_elapsed(previous,now_mono)
+    if pos is not None and duration is not None:
+        pos=min(pos,duration)
+    same=previous and previous.get("key")==key
+    return {"key":key,"artist":artist,"title":title,"album":album,
+            "position":pos,"raw_position":number(attr.get("media_position")),
+            "duration":duration,"anchor":now_mono,
+            "scroll_start":previous["scroll_start"] if same else now_mono}
+
+
+def music_elapsed(track, now_mono):
+    if track.get("position") is None:
+        return None
+    pos=track["position"]+max(0,now_mono-track["anchor"])
+    return min(pos,track["duration"]) if track.get("duration") is not None else pos
+
+
+def music_clock(value):
+    if value is None:
+        return "--:--"
+    seconds=int(max(0,value))
+    return f"{seconds//60}:{seconds%60:02d}"
+
+
+def render_music_overlay(background, track, now_mono):
+    """Three independent scrolling rows + live elapsed/total timer and progress bar."""
+    if len(background)!=W*H*3:
+        raise ValueError("Invalid music background size")
+    out=bytearray(v//4 for v in background)
+    def pixel(x,y,color):
+        if 0<=x<W and 0<=y<H:
+            offset=(y*W+x)*3
+            out[offset:offset+3]=bytes(color)
+    def glyphs(text):
+        return [MUSIC_FONT.get(ch,MUSIC_FONT["?"]) for ch in text.upper()]
+    def width(gs):
+        return sum(len(g[0])+1 for g in gs)-1 if gs else 0
+    def draw(gs,x,y,color):
+        for g in gs:
+            for iy,row in enumerate(g):
+                for ix,bit in enumerate(row):
+                    if bit=="1":
+                        pixel(x+ix,y+iy,color)
+            x+=len(g[0])+1
+    def lane(text,y,color):
+        gs=glyphs(text)
+        span=width(gs)
+        if span<=W:
+            draw(gs,(W-span)//2,y,color)
+        else:
+            offset=int(max(0,now_mono-track["scroll_start"]-1)*7)%(span+12)
+            draw(gs,-offset,y,color)
+            draw(gs,span+12-offset,y,color)
+    lane(track["artist"],1,(102,211,255))
+    lane(track["title"],9,(255,255,224))
+    lane(track["album"],17,(208,160,255))
+    elapsed=music_elapsed(track,now_mono)
+    duration=track.get("duration")
+    timer=glyphs(music_clock(elapsed)+"/"+music_clock(duration))
+    if width(timer)>W:
+        timer=glyphs(music_clock(elapsed))
+    draw(timer,max(0,(W-width(timer))//2),25,(255,204,112))
+    if elapsed is not None and duration is not None and duration>0:
+        lit=round(W*min(1,elapsed/duration))
+        for x in range(W):
+            pixel(x,31,(255,204,112) if x<lit else (35,38,48))
+    return bytes(out)
+
 
 def validate(cfg, allow_missing_mode=False):
     if not isinstance(cfg,dict): raise ValueError("configuration must be an object")

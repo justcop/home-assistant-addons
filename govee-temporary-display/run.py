@@ -11,7 +11,7 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from reactive import ReactiveController, ensure_ssh_key
-from ha_countdown import CountdownBinding, render_frames as render_countdown_frames, selected_artwork_mode
+from ha_countdown import CountdownBinding, render_frames as render_countdown_frames, selected_artwork_mode, music_metadata, render_music_overlay
 from artwork_modes import get_artwork_rgb, list_artwork_modes, is_artwork_mode
 import artwork_store
 import game_library
@@ -35,6 +35,8 @@ HA_ART_STATUS = "sensor.govee_pixel_studio_artwork_bridge"
 HA_API = "http://supervisor/core/api"
 HA_ART_MAX_LINE = 350_000
 ha_art_status = {"connected": False}
+music_session = {"expires":0., "track":None, "error":None}
+MUSIC_BLANK = bytes([7,12,25])*(WIDTH*HEIGHT)
 
 
 def ha_request(path, payload=None, timeout=5):
@@ -70,9 +72,42 @@ def ha_art_notify(message=None, *, problem="upload"):
         pass
 
 
-def ha_state(entity_id):
+def ha_record(entity_id):
     with ha_request("/states/" + entity_id) as response:
-        return json.load(response).get("state")
+        return json.load(response)
+
+
+def ha_state(entity_id):
+    return ha_record(entity_id).get("state")
+
+
+def current_music_track(previous=None):
+    for entity in ("media_player.lsx_ii_lt_070a5b","media_player.justin_lounge_kef_lsx_ii_lt"):
+        try:
+            track=music_metadata(ha_record(entity),time.time(),time.monotonic(),previous)
+        except OSError:
+            continue
+        if track is not None:
+            return track
+    return None
+
+
+def music_display_allowed():
+    return (ha_state("switch.ps5_044_power") == "off"
+            and ha_state("light.govee_pixel_display") == "on"
+            and ha_state("switch.tv_backlight_dreamview") == "off")
+
+
+def start_music_artwork(frames, timeout):
+    if not ha_music_allowed():
+        return False
+    with lock:
+        if countdown.status.get("active") or (snapshot() is not None and state.get("owner") != "ha_music"):
+            return False
+        state.update(frames=frames,fps=12.,loop=True,start=time.monotonic(),
+                     expires=time.monotonic()+timeout,owner="ha_music",music_blank=False)
+        return True
+
 
 
 def ha_music_allowed():
@@ -103,16 +138,7 @@ def handle_ha_artwork(data):
             raise ValueError("play must be a boolean")
         item = artwork_store.save({"name":data.get("name"),"frames_zlib_base64":frames64},
                                   request_id=request_id)
-        shown = False
-        if play and ha_music_allowed():
-            frames = artwork_store.get_frames(item["id"])
-            # Recheck after storage and HA observations, before taking the display.
-            with lock:
-                if (not countdown.status.get("active")
-                    and (snapshot() is None or state.get("owner") == "ha_music")):
-                    state.update(frames=frames,fps=12.,loop=True,start=time.monotonic(),
-                                 expires=time.monotonic()+timeout,owner="ha_music")
-                    shown = True
+        shown = play and start_music_artwork(artwork_store.get_frames(item["id"]),timeout)
         ha_art_report("playing" if shown else "saved",request_id=request_id,
                       artwork_id=item["id"],error=None,last_success=int(time.time()))
         ha_art_notify()
@@ -163,24 +189,48 @@ def ha_artwork_events():
             time.sleep(min(30,2**min(failures,5)))
 
 
+def update_music_metadata():
+    with lock:
+        now=time.monotonic()
+        active=now<music_session["expires"]
+        current=state.get("owner")=="ha_music"
+        previous=music_session["track"]
+        if not active and not current:
+            music_session["track"]=None
+            music_session["error"]=None
+            return
+    try:
+        track=current_music_track(previous)
+        allowed=track is not None and music_display_allowed()
+        error=None
+    except (OSError,RuntimeError,ValueError):
+        allowed=False
+        track=None
+        error="Home Assistant music state unavailable"
+    with lock:
+        now=time.monotonic()
+        active=now<music_session["expires"]
+        current=state.get("owner")=="ha_music"
+        music_session.update(track=track if allowed and (active or current) else None,error=error)
+        if not allowed:
+            if current:
+                clear()
+            return
+        if active and not countdown.status.get("active") and snapshot() is None:
+            state.update(frames=(MUSIC_BLANK,),fps=12.,loop=True,start=now,
+                         expires=min(now+12,music_session["expires"]),owner="ha_music",music_blank=True)
+        elif active and current and state.get("music_blank"):
+            state["expires"]=min(now+12,music_session["expires"])
+
+
 def ha_music_guard():
     while True:
-        time.sleep(5)
-        with lock:
-            current = state.get("owner") == "ha_music"
-        if current:
-            try:
-                allowed=ha_music_allowed()
-            except (OSError,RuntimeError,ValueError):
-                allowed=False
-            if not allowed:
-                with lock:
-                    if state.get("owner") == "ha_music":
-                        clear()
+        time.sleep(2)
+        update_music_metadata()
 
 
 def clear():
-    state.update(frames=(), start=0., expires=0., loop=False, owner="idle")
+    state.update(frames=(), start=0., expires=0., loop=False, owner="idle",music_blank=False)
 
 def snapshot():
     now = time.monotonic()
@@ -199,6 +249,9 @@ def sender():
             frame = snapshot()
             if frame is None and state["frames"]:
                 clear()
+            track=music_session["track"] if state.get("owner")=="ha_music" else None
+        if frame is not None and track is not None:
+            frame=render_music_overlay(frame,track,time.monotonic())
         if frame is not None:
             try:
                 udp.sendto(frame, (HOST, 7777))
@@ -278,7 +331,10 @@ class Handler(BaseHTTPRequestHandler):
                     max(0, round(state["expires"] - time.monotonic(), 1)) if frame is not None else 0,
                     "frame_count": len(state["frames"]), "fps": state["fps"], "loop": state["loop"],
                     "host": HOST, "width": WIDTH, "height": HEIGHT, "last_error": state["last_error"],
-                    "owner": state.get("owner", "idle"), "ha_artwork_bridge": dict(ha_art_status)})
+                    "owner": state.get("owner", "idle"), "ha_artwork_bridge": dict(ha_art_status),
+                    "music_session":{"active": time.monotonic()<music_session["expires"],
+                                     "seconds_remaining":max(0,round(music_session["expires"]-time.monotonic())),
+                                     "track":music_session["track"],"error":music_session["error"]}})
         else:
             self.reply(404, {"error": "not found"})
 
@@ -336,12 +392,28 @@ class Handler(BaseHTTPRequestHandler):
                                  start=time.monotonic(),
                                  expires=time.monotonic()+timeout,owner="manual")
                 return self.reply(200,{"ok":True,"mode":mode,"timeout":timeout,"frames":len(frames),"fps":12})
+            if self.path == "/api/music/session":
+                enabled=body.get("enabled",True)
+                timeout=body.get("timeout",43200)
+                if type(enabled) is not bool or type(timeout) is not int or not 1<=timeout<=43200:
+                    raise ValueError("Music session timeout must be 1–43200 seconds")
+                with lock:
+                    music_session["expires"]=time.monotonic()+timeout if enabled else 0.
+                    if not enabled:
+                        music_session["track"]=None
+                        if state.get("owner")=="ha_music":
+                            clear()
+                return self.reply(200,{"ok":True,"enabled":enabled,"timeout":timeout if enabled else 0})
             if self.path == "/api/artwork/show":
                 mode=body.get("mode")
                 timeout=int(body.get("timeout", DEFAULT_TIMEOUT))
                 if not 1 <= timeout <= MAX_TIMEOUT:
                     raise ValueError("timeout out of range")
                 frames=artwork_store.get_frames(mode) if artwork_store.exists(mode) else (get_artwork_rgb(mode),)
+                if body.get("music") is True:
+                    if not start_music_artwork(frames,timeout):
+                        return self.reply(409,{"error":"Music playback unavailable or screen belongs to another activity"})
+                    return self.reply(200,{"ok":True,"mode":mode,"timeout":timeout,"music":True})
                 with lock:
                     reactive.stop()
                     state.update(frames=frames, fps=12., loop=True,
