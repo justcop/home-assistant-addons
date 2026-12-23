@@ -243,7 +243,7 @@ def _mappings(value):
     return result
 
 
-def save(body):
+def save(body, *, request_id=None):
     """Validate, atomically save PNG and metadata to the external disk only."""
     if not isinstance(body,dict):
         raise ValueError("Expected an artwork object")
@@ -251,6 +251,13 @@ def save(body):
         _ensure_storage()
         data=_seed()
         item_id=body.get("id")
+        # HA requests are create-only and retry-safe across app restarts.
+        if request_id is not None:
+            if item_id is not None or not isinstance(request_id,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,64}",request_id):
+                raise ValueError("Invalid artwork request identifier")
+            prior = next((it for it in data["items"] if it.get("ha_request_id")==request_id),None)
+            if prior is not None:
+                return prior.copy()
         existing=_find(item_id,data["items"]) if item_id else None
         if item_id and not existing:
             raise ValueError("Artwork to edit was not found")
@@ -324,6 +331,8 @@ def save(body):
             _ensure_storage()
             _atomic_write(IMAGES/filename,normalized_png)
         existing.update(name=name,file=filename,mappings=mappings,updated_at=now,animation=animation)
+        if request_id is not None:
+            existing["ha_request_id"]=request_id
         _write_manifest(data)
         obsolete=IMAGES/(item_id+(".png" if animation else ".gif"))
         if obsolete.is_file() and not obsolete.is_symlink():

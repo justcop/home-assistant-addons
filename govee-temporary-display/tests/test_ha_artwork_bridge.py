@@ -1,0 +1,74 @@
+"""HA event uploads use the same external gallery and protect other display owners."""
+import base64
+import builtins
+import importlib
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from unittest.mock import patch
+import artwork_store as store
+
+class BridgeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Import the production entry point without real network, threads or /data access.
+        real_open=builtins.open
+        from io import StringIO
+        def open_mock(path,*args,**kwargs):
+            if path=="/data/options.json":
+                return StringIO('{"host":"127.0.0.1","max_timeout":3600}')
+            return real_open(path,*args,**kwargs)
+        with patch("builtins.open",side_effect=open_mock), patch("reactive.ensure_ssh_key",return_value="test"), patch("threading.Thread.start"), patch("http.server.ThreadingHTTPServer"):
+            cls.app=importlib.import_module("run")
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root=Path(self.tmp.name)
+        images=root/"images"
+        images.mkdir()
+        for p in (patch.multiple(store,ROOT=root,IMAGES=images,MANIFEST=root/"gallery.json",
+                                 SEEDS=(),_mounted=lambda:True,_ensure_storage=lambda:root),
+                  patch.object(self.app,"ha_art_report"),patch.object(self.app,"ha_art_notify"),
+                  patch.object(self.app,"ha_music_allowed",return_value=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.app.clear()
+        self.app.countdown.status["active"]=False
+        self.payload={"request_id":"test-12345678","name":"New artwork","timeout":60,
+                      "frames_zlib_base64":base64.b64encode(zlib.compress(bytes([22,33,44])*1664)).decode()}
+    def test_event_roundtrip_play_and_duplicate(self):
+        self.app.handle_ha_artwork(self.payload)
+        self.assertEqual(self.app.state["owner"],"ha_music")
+        self.assertEqual(self.app.snapshot(),bytes([22,33,44])*1664)
+        self.assertEqual(self.app.ha_art_report.call_args.args,("playing",))
+        item=store.gallery()["items"][0]
+        self.assertEqual(item["ha_request_id"],self.payload["request_id"])
+        self.app.handle_ha_artwork(self.payload)
+        self.assertEqual(len(store.gallery()["items"]),1)
+        self.assertEqual(store.gallery()["items"][0]["id"],item["id"])
+        other=dict(self.payload,request_id="test-87654321")
+        self.app.handle_ha_artwork(other)
+        self.assertEqual(len(store.gallery()["items"]),2)
+    def test_save_without_taking_an_active_countdown(self):
+        self.app.countdown.status["active"]=True
+        self.app.state.update(owner="countdown",frames=(bytes(4992),),expires=10**12)
+        self.app.handle_ha_artwork(self.payload)
+        self.assertEqual(self.app.state["owner"],"countdown")
+        self.assertEqual(self.app.ha_art_report.call_args.args,("saved",))
+        self.assertEqual(len(store.gallery()["items"]),1)
+    def test_invalid_request_does_not_save(self):
+        self.app.handle_ha_artwork(dict(self.payload,timeout=1801))
+        self.assertEqual(self.app.ha_art_report.call_args.args,("error",))
+        self.assertEqual(store.gallery()["items"],[])
+    def test_save_only_does_not_check_media_or_play(self):
+        self.app.handle_ha_artwork(dict(self.payload,play=False))
+        self.app.ha_music_allowed.assert_not_called()
+        self.assertEqual(self.app.state["owner"],"idle")
+        self.assertEqual(self.app.ha_art_report.call_args.args,("saved",))
+    def test_missing_external_storage_fails_closed(self):
+        with patch.object(store,"_ensure_storage",side_effect=OSError("not mounted")):
+            self.app.handle_ha_artwork(self.payload)
+        self.assertEqual(self.app.ha_art_report.call_args.args,("error",))
+        self.assertIsNone(self.app.ha_art_report.call_args.kwargs["artwork_id"])
+        self.app.ha_art_notify.assert_called_once()
