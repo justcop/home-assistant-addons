@@ -81,15 +81,50 @@ def ha_state(entity_id):
     return ha_record(entity_id).get("state")
 
 
+KEF_PLAYERS = ("media_player.justin_lounge_kef_lsx_ii_lt_2",
+               "media_player.lsx_ii_lt_070a5b",
+               "media_player.justin_lounge_kef_lsx_ii_lt")
+
+
+def vinyl_music_track(previous=None):
+    # Vinyl Guardian publishes recognition metadata, but can retain a track
+    # while the stylus is paused. Require its actual playing detector.
+    if (ha_state("binary_sensor.vinyl_guardian_turntable_power") != "on"
+            or ha_state("sensor.vinyl_guardian_vinyl_status") != "Playing"):
+        return None
+    record=ha_record("sensor.vinyl_guardian_vinyl_current_track")
+    if record.get("state") in ("Not Playing","Searching...","unknown","unavailable","Offline","Calibration Mode"):
+        return None
+    attrs=record.get("attributes",{})
+    title=attrs.get("title")
+    if not title:
+        return None
+    now=time.time()
+    try:
+        pos=max(0,now-float(attrs["start_timestamp"]))
+    except (KeyError,TypeError,ValueError,OverflowError):
+        pos=None
+    normalized={"state":"playing","attributes":{
+        "media_title":title,"media_artist":attrs.get("artist"),
+        "media_album_name":attrs.get("album"),
+        "media_content_id":"vinyl:"+str(attrs.get("identity_key") or title),
+        "media_position":pos,
+        "media_duration":attrs.get("duration") if attrs.get("duration_known",False) else None}}
+    return music_metadata(normalized,now,time.monotonic(),previous)
+
+
 def current_music_track(previous=None):
-    for entity in ("media_player.lsx_ii_lt_070a5b","media_player.justin_lounge_kef_lsx_ii_lt"):
+    for entity in KEF_PLAYERS:
         try:
             track=music_metadata(ha_record(entity),time.time(),time.monotonic(),previous)
         except OSError:
             continue
         if track is not None:
             return track
-    return None
+    try:
+        return vinyl_music_track(previous)
+    except OSError:
+        return None
 
 
 def music_display_allowed():
@@ -112,11 +147,7 @@ def start_music_artwork(frames, timeout):
 
 def ha_music_allowed():
     # Never take over another activity or a powered-off panel.
-    return (ha_state("switch.ps5_044_power") == "off"
-            and ha_state("light.govee_pixel_display") == "on"
-            and ha_state("switch.tv_backlight_dreamview") == "off"
-            and (ha_state("media_player.lsx_ii_lt_070a5b") == "playing"
-                 or ha_state("media_player.justin_lounge_kef_lsx_ii_lt") == "playing"))
+    return music_display_allowed() and current_music_track() is not None
 
 
 def handle_ha_artwork(data):
