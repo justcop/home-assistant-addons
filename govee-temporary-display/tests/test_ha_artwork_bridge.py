@@ -97,3 +97,28 @@ class BridgeTests(unittest.TestCase):
         with patch.object(self.app,"current_music_track",return_value={"title":"Song"}),patch.object(self.app,"music_display_allowed",return_value=True):
             self.app.update_music_metadata()
         self.assertEqual(self.app.state["owner"],"manual")
+
+    def test_native_wifi_kef_source_used_before_idle_cast(self):
+        def fake_record(entity):
+            if entity == "media_player.justin_lounge_kef_lsx_ii_lt_2":
+                return {"state":"playing","attributes":{"media_title":"Evil Death Roll","media_artist":"King Gizzard","media_album_name":"Nonagon Infinity","media_position":10,"media_duration":434}}
+            return {"state":"idle","attributes":{"media_title":"Stale"}}
+        with patch.object(self.app,"ha_record",side_effect=fake_record) as record:
+            track=self.app.current_music_track()
+        self.assertEqual(track["title"],"Evil Death Roll")
+        self.assertEqual(track["album"],"Nonagon Infinity")
+        record.assert_called_once_with("media_player.justin_lounge_kef_lsx_ii_lt_2")
+
+    def test_vinyl_only_when_detector_confirms_playback(self):
+        import time
+        def fake_record(entity):
+            if entity == "sensor.vinyl_guardian_vinyl_current_track":
+                return {"state":"Song - Artist","attributes":{"title":"Song","artist":"Artist","album":"Album","start_timestamp":time.time()-30,"duration":180,"duration_known":True}}
+            return {"state":"idle","attributes":{}}
+        with patch.object(self.app,"ha_record",side_effect=fake_record),patch.object(self.app,"ha_state",side_effect=lambda e:"on" if "turntable_power" in e else "Playing"):
+            track=self.app.current_music_track()
+        self.assertEqual(track["title"],"Song")
+        self.assertEqual(track["duration"],180)
+        self.assertGreaterEqual(track["position"],29)
+        with patch.object(self.app,"ha_record",side_effect=fake_record),patch.object(self.app,"ha_state",side_effect=lambda e:"on" if "turntable_power" in e else "Runout Groove"):
+            self.assertIsNone(self.app.current_music_track())
