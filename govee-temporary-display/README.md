@@ -186,3 +186,23 @@ error; failures of the stream or storage are reported in Home Assistant.
 Never put tokens or other secrets in an event. The GIF is saved in the
 existing external gallery and requires the same independent backup as other
 user artwork.
+
+### Live music now-playing overlay
+
+`POST /api/music/session` with `{"enabled":true,"timeout":43200}`
+starts a bounded music display session (1–43200 seconds), or
+`{"enabled":false}` stops it. While a lounge KEF is playing, the app takes
+actual title, artist, album, position, duration and position-update time
+from Home Assistant, polling every two seconds. Three colour-coded
+marquees and the elapsed/total clock plus progress bar are composited onto
+the 52×32 display at the normal streaming rate. The timer advances from a
+monotonic clock, follows seeks and does not fabricate unavailable timing.
+
+Use `POST /api/artwork/show` with the existing artwork mode, timeout and
+`"music":true` to set the changing music background without stopping the
+metadata; the HA event artwork route also uses this overlay. The plain
+now-playing panel fills idle intervals between backgrounds and disappears
+when playback stops, the panel is turned off, the PS5/video mode owns the
+display or the bounded session ends. The session does not alter speaker
+playback or lighting. It is volatile by design; restart it explicitly
+after any app restart or code deployment. Old artwork stays unmodified.

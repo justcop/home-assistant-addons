@@ -72,3 +72,28 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.app.ha_art_report.call_args.args,("error",))
         self.assertIsNone(self.app.ha_art_report.call_args.kwargs["artwork_id"])
         self.app.ha_art_notify.assert_called_once()
+
+    def test_music_session_starts_text_when_idle_and_releases_when_paused(self):
+        import time
+        track={"artist":"Artist","title":"Song","album":"Album","position":1,
+               "duration":100,"anchor":time.monotonic(),"scroll_start":time.monotonic()}
+        self.app.music_session.update(expires=time.monotonic()+120,track=None,error=None)
+        self.addCleanup(self.app.music_session.update,expires=0.,track=None,error=None)
+        with patch.object(self.app,"current_music_track",return_value=track),patch.object(self.app,"music_display_allowed",return_value=True):
+            self.app.update_music_metadata()
+        self.assertEqual(self.app.state["owner"],"ha_music")
+        self.assertTrue(self.app.state["music_blank"])
+        self.assertIs(self.app.music_session["track"],track)
+        with patch.object(self.app,"current_music_track",return_value=None):
+            self.app.update_music_metadata()
+        self.assertEqual(self.app.state["owner"],"idle")
+        self.assertIsNone(self.app.music_session["track"])
+
+    def test_music_session_never_overrides_manual_frame(self):
+        import time
+        self.app.state.update(owner="manual",frames=(bytes(4992),),start=time.monotonic(),expires=time.monotonic()+30,loop=True)
+        self.app.music_session.update(expires=time.monotonic()+120,track=None,error=None)
+        self.addCleanup(self.app.music_session.update,expires=0.,track=None,error=None)
+        with patch.object(self.app,"current_music_track",return_value={"title":"Song"}),patch.object(self.app,"music_display_allowed",return_value=True):
+            self.app.update_music_metadata()
+        self.assertEqual(self.app.state["owner"],"manual")
