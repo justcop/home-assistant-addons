@@ -11,7 +11,7 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from reactive import ReactiveController, ensure_ssh_key
-from ha_countdown import CountdownBinding, render_frames as render_countdown_frames, selected_artwork_mode, music_metadata, render_music_overlay
+from ha_countdown import CountdownBinding, render_frames as render_countdown_frames, selected_artwork_mode, music_metadata, render_music_overlay, music_elapsed, music_clock
 from artwork_modes import get_artwork_rgb, list_artwork_modes, is_artwork_mode
 import artwork_store
 import game_library
@@ -35,7 +35,8 @@ HA_ART_STATUS = "sensor.govee_pixel_studio_artwork_bridge"
 HA_API = "http://supervisor/core/api"
 HA_ART_MAX_LINE = 350_000
 ha_art_status = {"connected": False}
-music_session = {"expires":0., "track":None, "error":None, "lookup_key":None, "lookup_at":0.}
+music_session = {"expires":0., "track":None, "error":None, "lookup_key":None, "lookup_at":0., "overlay":True, "cast":False, "fallback_mode":None}
+cast_cache={}
 MUSIC_BLANK = bytes([7,12,25])*(WIDTH*HEIGHT)
 
 
@@ -229,6 +230,60 @@ def resolve_music_artwork(track):
     return None
 
 
+def save_artwork_batch(items):
+    """Create-only, individually acknowledged and retry-safe gallery uploads."""
+    if not isinstance(items,list) or not 1<=len(items)<=12:
+        raise ValueError("Artwork batch must contain 1–12 entries")
+    if any(not isinstance(it,dict) or it.get("id") is not None or not it.get("request_id") for it in items):
+        raise ValueError("Every batch entry must be create-only and have a request ID")
+    results=[]
+    for item in items:
+        request_id=item["request_id"]
+        try:
+            created=artwork_store.save(item,request_id=request_id)
+            results.append({"request_id":request_id,"ok":True,"item":created})
+        except (OSError,ValueError) as exc:
+            results.append({"request_id":request_id,"ok":False,"error":str(exc)[:200]})
+    return results
+
+
+def publish_cast_track(track):
+    """Present digital or vinyl metadata in the existing Vinyl Guardian card format."""
+    playing=track is not None
+    pos=music_elapsed(track,time.monotonic()) if playing else None
+    dur=track.get("duration") if playing else None
+    if playing:
+        attrs={"title":track["title"],"artist":track["artist"],"album":track["album"],
+               "duration":dur if dur is not None else 0,"duration_known":dur is not None,
+               "start_timestamp":round(time.time()-pos) if pos is not None else None}
+        name=track["title"]+" - "+track["artist"]
+        if pos is not None and dur and dur>0:
+            filled=max(0,min(10,int(pos/dur*10)))
+            progress="["+"█"*filled+"░"*(10-filled)+"] "+music_clock(pos).zfill(5)+" / "+music_clock(dur).zfill(5)
+        else:
+            progress="▶ "+music_clock(pos).zfill(5)+" / "+music_clock(dur).zfill(5)
+    else:
+        attrs={}
+        name="Not Playing"
+        progress="[░░░░░░░░░░] 00:00 / 00:00"
+    records={
+        "binary_sensor.govee_music_cast_power":("on" if playing else "off",{}),
+        "sensor.govee_music_cast_status":("Playing" if playing else "Powered Off",{}),
+        "sensor.govee_music_cast_track":(name,attrs),
+        "sensor.govee_music_cast_progress":(progress,{})}
+    for entity,(value,attributes) in records.items():
+        payload={"state":value,"attributes":{"friendly_name":entity.split(".")[1].replace("_"," ").title(),**attributes}}
+        if cast_cache.get(entity)==payload:
+            continue
+        try:
+            with ha_request("/states/"+entity,payload):
+                pass
+            cast_cache[entity]=payload
+        except (OSError,RuntimeError):
+            # Retry changed states at the next music tick; never cache a failed write.
+            pass
+
+
 def update_music_metadata():
     with lock:
         now=time.monotonic()
@@ -250,6 +305,7 @@ def update_music_metadata():
     # saved ahead-of-time match appears without restarting the session.
     matched_id=None
     matched_frames=None
+    fallback_frames=None
     lookup=False
     with lock:
         now=time.monotonic()
@@ -266,13 +322,15 @@ def update_music_metadata():
             matched_id=resolve_music_artwork(track)
             if matched_id and matched_id!=state.get("music_match"):
                 matched_frames=artwork_store.get_frames(matched_id)
+            elif not matched_id and not music_session["overlay"] and music_session.get("fallback_mode") and (not current or state.get("music_match")):
+                fallback_frames=artwork_store.get_frames(music_session["fallback_mode"])
         except (OSError,ValueError):
             error="Matched music artwork could not be read"
     with lock:
         now=time.monotonic()
         active=now<music_session["expires"]
         current=state.get("owner")=="ha_music"
-        music_session.update(track=track if allowed and (active or current) else None,error=error)
+        music_session.update(track=track if (active or current) else None,error=error)
         if not allowed:
             music_session.update(lookup_key=None,lookup_at=0.)
             if current:
@@ -286,10 +344,10 @@ def update_music_metadata():
             elif current and state.get("music_match") and lookup and not matched_id and not error:
                 # A new unmatched song must not display the previous song's artwork.
                 clear()
-                state.update(frames=(MUSIC_BLANK,),fps=12.,loop=True,start=now,expires=lease,
+                state.update(frames=fallback_frames or (MUSIC_BLANK,),fps=12.,loop=True,start=now,expires=lease,
                              owner="ha_music",music_blank=True,music_match=None)
             elif snapshot() is None:
-                state.update(frames=(MUSIC_BLANK,),fps=12.,loop=True,start=now,expires=lease,
+                state.update(frames=fallback_frames or (MUSIC_BLANK,),fps=12.,loop=True,start=now,expires=lease,
                              owner="ha_music",music_blank=True,music_match=None)
             elif current and (state.get("music_blank") or state.get("music_match")):
                 state["expires"]=lease
@@ -299,6 +357,11 @@ def ha_music_guard():
     while True:
         time.sleep(2)
         update_music_metadata()
+        with lock:
+            cast=music_session.get("cast") and time.monotonic()<music_session["expires"]
+            track=music_session["track"] if cast else None
+        if cast or cast_cache:
+            publish_cast_track(track)
 
 
 def clear():
@@ -321,7 +384,7 @@ def sender():
             frame = snapshot()
             if frame is None and state["frames"]:
                 clear()
-            track=music_session["track"] if state.get("owner")=="ha_music" else None
+            track=music_session["track"] if state.get("owner")=="ha_music" and music_session.get("overlay",True) else None
         if frame is not None and track is not None:
             frame=render_music_overlay(frame,track,time.monotonic())
         if frame is not None:
@@ -406,7 +469,8 @@ class Handler(BaseHTTPRequestHandler):
                     "owner": state.get("owner", "idle"), "ha_artwork_bridge": dict(ha_art_status),
                     "music_session":{"active": time.monotonic()<music_session["expires"],
                                      "seconds_remaining":max(0,round(music_session["expires"]-time.monotonic())),
-                                     "track":music_session["track"],"error":music_session["error"]}})
+                                     "track":music_session["track"],"error":music_session["error"],
+                                     "overlay":music_session["overlay"],"cast":music_session["cast"],"fallback_mode":music_session["fallback_mode"]}})
         else:
             self.reply(404, {"error": "not found"})
 
@@ -428,6 +492,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/artwork/save":
                 item=artwork_store.save(body)
                 return self.reply(200,{"ok":True,"item":item})
+            if self.path == "/api/artwork/save-batch":
+                results=save_artwork_batch(body.get("items"))
+                return self.reply(200,{"ok":all(r["ok"] for r in results),"results":results})
             if self.path == "/api/artwork/delete":
                 artwork_store.delete(body.get("id"))
                 return self.reply(200,{"ok":True})
@@ -467,16 +534,21 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/music/session":
                 enabled=body.get("enabled",True)
                 timeout=body.get("timeout",43200)
-                if type(enabled) is not bool or type(timeout) is not int or not 1<=timeout<=43200:
-                    raise ValueError("Music session timeout must be 1–43200 seconds")
+                overlay=body.get("overlay",music_session.get("overlay",True))
+                cast=body.get("cast",music_session.get("cast",False))
+                fallback_mode=body.get("fallback_mode",music_session.get("fallback_mode"))
+                if fallback_mode is not None and (not isinstance(fallback_mode,str) or not artwork_store.exists(fallback_mode)):
+                    raise ValueError("Unknown fallback artwork")
+                if type(enabled) is not bool or type(overlay) is not bool or type(cast) is not bool or type(timeout) is not int or not 1<=timeout<=43200:
+                    raise ValueError("Music session flags must be booleans and timeout 1–43200 seconds")
                 with lock:
                     music_session["expires"]=time.monotonic()+timeout if enabled else 0.
-                    music_session.update(lookup_key=None,lookup_at=0.)
+                    music_session.update(lookup_key=None,lookup_at=0.,overlay=overlay,cast=cast if enabled else False,fallback_mode=fallback_mode)
                     if not enabled:
                         music_session["track"]=None
                         if state.get("owner")=="ha_music":
                             clear()
-                return self.reply(200,{"ok":True,"enabled":enabled,"timeout":timeout if enabled else 0})
+                return self.reply(200,{"ok":True,"enabled":enabled,"timeout":timeout if enabled else 0,"overlay":overlay,"cast":cast if enabled else False,"fallback_mode":fallback_mode})
             if self.path == "/api/artwork/show":
                 mode=body.get("mode")
                 timeout=int(body.get("timeout", DEFAULT_TIMEOUT))

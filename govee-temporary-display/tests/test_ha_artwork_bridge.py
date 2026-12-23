@@ -147,3 +147,31 @@ class BridgeTests(unittest.TestCase):
                 self.app.update_music_metadata()
             self.assertTrue(self.app.state["music_blank"])
         self.assertEqual(len(store.gallery()["items"]),2)
+
+    def test_batch_create_only_and_idempotent(self):
+        a=dict(self.payload,request_id="batch-0001",name="A")
+        b=dict(self.payload,request_id="batch-0002",name="B")
+        results=self.app.save_artwork_batch([a,b])
+        self.assertTrue(all(r["ok"] for r in results))
+        self.assertEqual(results,self.app.save_artwork_batch([a,b]))
+        self.assertEqual(len(store.gallery()["items"]),2)
+        with self.assertRaises(ValueError):
+            self.app.save_artwork_batch([dict(a,id=results[0]["item"]["id"])])
+
+    def test_cast_export_reuses_vinyl_sensor_shape(self):
+        import time
+        now=time.monotonic()
+        track={"artist":"Artist","title":"Song","album":"Album","position":30,
+               "duration":120,"anchor":now,"scroll_start":now}
+        self.app.cast_cache.clear()
+        with patch.object(self.app,"ha_request") as req:
+            self.app.publish_cast_track(track)
+        sent={call.args[0]:call.args[1] for call in req.call_args_list}
+        attr=sent["/states/sensor.govee_music_cast_track"]["attributes"]
+        self.assertEqual((attr["title"],attr["artist"],attr["album"]),("Song","Artist","Album"))
+        self.assertEqual(sent["/states/sensor.govee_music_cast_status"]["state"],"Playing")
+        self.assertIn("00:30 / 02:00",sent["/states/sensor.govee_music_cast_progress"]["state"])
+        with patch.object(self.app,"ha_request") as req:
+            self.app.publish_cast_track(None)
+        sent={call.args[0]:call.args[1] for call in req.call_args_list}
+        self.assertEqual(sent["/states/binary_sensor.govee_music_cast_power"]["state"],"off")
