@@ -206,3 +206,10 @@ when playback stops, the panel is turned off, the PS5/video mode owns the
 display or the bounded session ends. The session does not alter speaker
 playback or lighting. It is volatile by design; restart it explicitly
 after any app restart or code deployment. Old artwork stays unmodified.
+
+During a bounded music session, artwork with a song mapping like
+`Artist — Track title` is automatically selected when that exact live
+track starts. Existing title-only song mappings remain a fallback.
+Artwork can be saved ahead of time; the session detects newly saved
+matches without replacing previous files. Unmatched tracks display the
+plain now-playing information instead of a previous track's artwork.

@@ -122,3 +122,28 @@ class BridgeTests(unittest.TestCase):
         self.assertGreaterEqual(track["position"],29)
         with patch.object(self.app,"ha_record",side_effect=fake_record),patch.object(self.app,"ha_state",side_effect=lambda e:"on" if "turntable_power" in e else "Runout Groove"):
             self.assertIsNone(self.app.current_music_track())
+
+    def test_matched_artwork_automatically_changes_and_keeps_original(self):
+        import time
+        def track(title):
+            now=time.monotonic()
+            return {"key":("id", "Artist",title,"Album"),"artist":"Artist","title":title,
+                    "album":"Album","position":1,"duration":100,"anchor":now,"scroll_start":now}
+        red=bytes([255,0,0])*1664
+        blue=bytes([0,0,255])*1664
+        def add(song,raw):
+            return store.save({"name":song,"frames_zlib_base64":base64.b64encode(zlib.compress(raw)).decode(),
+                               "mappings":[{"kind":"song","value":"Artist — "+song}]})
+        first=add("First",red);second=add("Second",blue)
+        self.app.music_session.update(expires=time.monotonic()+120,track=None,error=None,lookup_key=None,lookup_at=0.)
+        self.addCleanup(self.app.music_session.update,expires=0.,track=None,error=None,lookup_key=None,lookup_at=0.)
+        with patch.object(self.app,"music_display_allowed",return_value=True):
+            for song,expected,raw in (("First",first["id"],red),("Second",second["id"],blue)):
+                with patch.object(self.app,"current_music_track",return_value=track(song)):
+                    self.app.update_music_metadata()
+                self.assertEqual(self.app.state["music_match"],expected)
+                self.assertEqual(self.app.snapshot(),raw)
+            with patch.object(self.app,"current_music_track",return_value=track("Unmatched")):
+                self.app.update_music_metadata()
+            self.assertTrue(self.app.state["music_blank"])
+        self.assertEqual(len(store.gallery()["items"]),2)

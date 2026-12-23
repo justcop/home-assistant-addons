@@ -35,7 +35,7 @@ HA_ART_STATUS = "sensor.govee_pixel_studio_artwork_bridge"
 HA_API = "http://supervisor/core/api"
 HA_ART_MAX_LINE = 350_000
 ha_art_status = {"connected": False}
-music_session = {"expires":0., "track":None, "error":None}
+music_session = {"expires":0., "track":None, "error":None, "lookup_key":None, "lookup_at":0.}
 MUSIC_BLANK = bytes([7,12,25])*(WIDTH*HEIGHT)
 
 
@@ -140,7 +140,7 @@ def start_music_artwork(frames, timeout):
         if countdown.status.get("active") or (snapshot() is not None and state.get("owner") != "ha_music"):
             return False
         state.update(frames=frames,fps=12.,loop=True,start=time.monotonic(),
-                     expires=time.monotonic()+timeout,owner="ha_music",music_blank=False)
+                     expires=time.monotonic()+timeout,owner="ha_music",music_blank=False,music_match=None)
         return True
 
 
@@ -220,6 +220,15 @@ def ha_artwork_events():
             time.sleep(min(30,2**min(failures,5)))
 
 
+def resolve_music_artwork(track):
+    """Prefer artist-qualified exact song names over older title-only mappings."""
+    for value in (track["artist"]+" — "+track["title"],track["title"]):
+        item_id=artwork_store.resolve("song",value)
+        if item_id:
+            return item_id
+    return None
+
+
 def update_music_metadata():
     with lock:
         now=time.monotonic()
@@ -227,8 +236,7 @@ def update_music_metadata():
         current=state.get("owner")=="ha_music"
         previous=music_session["track"]
         if not active and not current:
-            music_session["track"]=None
-            music_session["error"]=None
+            music_session.update(track=None,error=None,lookup_key=None,lookup_at=0.)
             return
     try:
         track=current_music_track(previous)
@@ -238,20 +246,53 @@ def update_music_metadata():
         allowed=False
         track=None
         error="Home Assistant music state unavailable"
+    # Resolve on a track change or periodically while missing, so a newly
+    # saved ahead-of-time match appears without restarting the session.
+    matched_id=None
+    matched_frames=None
+    lookup=False
+    with lock:
+        now=time.monotonic()
+        active=now<music_session["expires"]
+        current=state.get("owner")=="ha_music"
+        safe=active and allowed and not countdown.status.get("active") and (current or snapshot() is None)
+        key=track.get("key") if track else None
+        if safe and key is not None:
+            lookup=(key!=music_session.get("lookup_key") or now-music_session.get("lookup_at",0.)>=10)
+            if lookup:
+                music_session.update(lookup_key=key,lookup_at=now)
+    if lookup:
+        try:
+            matched_id=resolve_music_artwork(track)
+            if matched_id and matched_id!=state.get("music_match"):
+                matched_frames=artwork_store.get_frames(matched_id)
+        except (OSError,ValueError):
+            error="Matched music artwork could not be read"
     with lock:
         now=time.monotonic()
         active=now<music_session["expires"]
         current=state.get("owner")=="ha_music"
         music_session.update(track=track if allowed and (active or current) else None,error=error)
         if not allowed:
+            music_session.update(lookup_key=None,lookup_at=0.)
             if current:
                 clear()
             return
-        if active and not countdown.status.get("active") and snapshot() is None:
-            state.update(frames=(MUSIC_BLANK,),fps=12.,loop=True,start=now,
-                         expires=min(now+12,music_session["expires"]),owner="ha_music",music_blank=True)
-        elif active and current and state.get("music_blank"):
-            state["expires"]=min(now+12,music_session["expires"])
+        if active and not countdown.status.get("active") and (current or snapshot() is None):
+            lease=min(now+12,music_session["expires"])
+            if matched_frames is not None:
+                state.update(frames=matched_frames,fps=12.,loop=True,start=now,expires=lease,
+                             owner="ha_music",music_blank=False,music_match=matched_id)
+            elif current and state.get("music_match") and lookup and not matched_id and not error:
+                # A new unmatched song must not display the previous song's artwork.
+                clear()
+                state.update(frames=(MUSIC_BLANK,),fps=12.,loop=True,start=now,expires=lease,
+                             owner="ha_music",music_blank=True,music_match=None)
+            elif snapshot() is None:
+                state.update(frames=(MUSIC_BLANK,),fps=12.,loop=True,start=now,expires=lease,
+                             owner="ha_music",music_blank=True,music_match=None)
+            elif current and (state.get("music_blank") or state.get("music_match")):
+                state["expires"]=lease
 
 
 def ha_music_guard():
@@ -261,7 +302,7 @@ def ha_music_guard():
 
 
 def clear():
-    state.update(frames=(), start=0., expires=0., loop=False, owner="idle",music_blank=False)
+    state.update(frames=(), start=0., expires=0., loop=False, owner="idle",music_blank=False,music_match=None)
 
 def snapshot():
     now = time.monotonic()
@@ -430,6 +471,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Music session timeout must be 1–43200 seconds")
                 with lock:
                     music_session["expires"]=time.monotonic()+timeout if enabled else 0.
+                    music_session.update(lookup_key=None,lookup_at=0.)
                     if not enabled:
                         music_session["track"]=None
                         if state.get("owner")=="ha_music":
