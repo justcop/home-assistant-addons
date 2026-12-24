@@ -353,10 +353,63 @@ def update_music_metadata():
                 state["expires"]=lease
 
 
+def follow_kef_artwork():
+    """Run only outside explicit sessions. Yield to all other display owners."""
+    with lock:
+        if time.monotonic() < music_session["expires"]:
+            return
+        if state.get("owner") != "kef_auto" and snapshot() is not None:
+            return
+    track = None
+    match = frames = None
+    error = None
+    try:
+        if ha_state("switch.floor_lamp_2_dreamview") == "on":
+            for entity in KEF_PLAYERS:
+                try:
+                    track = music_metadata(ha_record(entity), time.time(), time.monotonic())
+                except OSError:
+                    continue
+                if track:
+                    break
+        if (track and ha_state("light.govee_pixel_display") == "on"
+                and ha_state("switch.tv_backlight_dreamview") == "off"
+                and ha_state("switch.ps5_044_power") != "on"
+                and ha_state("input_boolean.govee_automatic_gaming_dreamview_active") == "off"):
+            match = resolve_music_artwork(track)
+            if match:
+                with lock:
+                    if state.get("owner") == "kef_auto" and state.get("music_match") == match:
+                        frames = state["frames"]
+                if not frames:
+                    frames = artwork_store.get_frames(match)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        error = "Automatic KEF artwork or Home Assistant state unavailable"
+        frames = None
+    with lock:
+        now = time.monotonic()
+        if now < music_session["expires"]:
+            return
+        music_session["error"] = error
+        ours = state.get("owner") == "kef_auto"
+        if not frames or countdown.status.get("active"):
+            if ours:
+                clear()
+        elif ours and state.get("music_match") == match:
+            state["expires"] = now + 8
+        elif ours or snapshot() is None:
+            state.update(frames=frames, fps=12., loop=True, start=now, expires=now+8,
+                         owner="kef_auto", music_blank=False, music_match=match)
+
+
 def ha_music_guard():
     while True:
         time.sleep(2)
+        with lock:
+            if state.get("owner") == "kef_auto" and time.monotonic() < music_session["expires"]:
+                clear()
         update_music_metadata()
+        follow_kef_artwork()
         with lock:
             cast=music_session.get("cast") and time.monotonic()<music_session["expires"]
             track=music_session["track"] if cast else None
@@ -466,7 +519,9 @@ class Handler(BaseHTTPRequestHandler):
                     max(0, round(state["expires"] - time.monotonic(), 1)) if frame is not None else 0,
                     "frame_count": len(state["frames"]), "fps": state["fps"], "loop": state["loop"],
                     "host": HOST, "width": WIDTH, "height": HEIGHT, "last_error": state["last_error"],
-                    "owner": state.get("owner", "idle"), "ha_artwork_bridge": dict(ha_art_status),
+                    "owner": state.get("owner", "idle"), "automatic_kef": True,
+                    "matched_artwork": state.get("music_match") if state.get("owner") == "kef_auto" else None,
+                    "ha_artwork_bridge": dict(ha_art_status),
                     "music_session":{"active": time.monotonic()<music_session["expires"],
                                      "seconds_remaining":max(0,round(music_session["expires"]-time.monotonic())),
                                      "track":music_session["track"],"error":music_session["error"],

@@ -404,7 +404,7 @@ class CountdownBinding:
             with self.lock:
                 self.status.update(active=visible,seconds_remaining=remaining if visible else 0)
                 owner=self.state.get("owner","idle")
-                if visible and owner in ("idle","countdown","ha_music"):
+                if visible and owner in ("idle","countdown","ha_music","kef_auto"):
                     display_label=countdown_label(remaining)
                     needs_render=(display_label!=last_label or resolved_mode!=last_mode
                                   or owner!="countdown" or cfg is not last_config)
@@ -423,7 +423,7 @@ class CountdownBinding:
                 frames=render_frames(cfg,remaining,game_title,activity,mode=resolved_mode)
                 with self.lock:
                     owner=self.state.get("owner","idle")
-                    if (owner in ("idle","countdown","ha_music") and self.config is cfg
+                    if (owner in ("idle","countdown","ha_music","kef_auto") and self.config is cfg
                             and time.time()<end_time):
                         phase=self.state["start"] if owner=="countdown" and resolved_mode==last_mode and cfg is last_config else time.monotonic()
                         self.state.update(frames=frames,fps=12.,loop=True,

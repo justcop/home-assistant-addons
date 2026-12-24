@@ -222,3 +222,13 @@ used while a song match is absent. `POST /api/artwork/save-batch` takes
 `{"items":[...]}` with up to 12 create-only normal artwork-save payloads,
 each with a unique retry-safe `request_id`. Each result is acknowledged
 individually; no artwork is displayed by the batch operation.
+
+### Automatic KEF artwork
+
+Outside explicit sessions, Music DreamView (floor lamp follower on) enables
+artwork for playing lounge KEF tracks. The gallery lookup prefers artist and
+title, then title alone. No match, pause or leaving music mode releases the
+automatic display. No overlay, casting or fallback is started. A powered-off
+panel, active PS5, video or gaming mode, countdown or manual artwork takes
+priority. If the PS5 power sensor is unavailable, the other guards still apply.
+Status reports owner kef_auto and matched_artwork while displaying a match.
