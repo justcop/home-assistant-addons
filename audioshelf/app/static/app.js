@@ -563,8 +563,7 @@ function albumPage(album){
   const matching=album.match_state==='needs_attention'
     ?'<div class="matching-alert"><strong>Needs attention.</strong> A complete match could not be found. <button class="secondary" data-action="fix-match" data-id="'+escapeHtml(album.id)+'">Fix match</button></div>'
     :collected&&!album.playable?'<div class="matching-pending" role="status">'+(album.match_state==='not_connected'?'Connect Spotify in Settings to play this record.':'Preparing this record in the background. You can keep browsing.')+'</div>':'';
-  return 
-    '<div class="album-hero">'+albumArtwork(album)+'<div class="album-identity"><div class="album-artist-heading">'+artistNames(album)+'</div><h1>'+escapeHtml(album.title)+'</h1><div class="album-year">'+year(album)+'</div><p class="muted">'+album.tracks.length+' tracks · Studio album</p>'+
+  return '<div class="album-hero">'+albumArtwork(album)+'<div class="album-identity"><div class="album-artist-heading">'+artistNames(album)+'</div><h1>'+escapeHtml(album.title)+'</h1><div class="album-year">'+year(album)+'</div><p class="muted">'+album.tracks.length+' tracks · Studio album</p>'+
     '<div class="actions">'+play+albumMembershipActions(album)+'</div></div></div>'+matching+
     trackRows(album)+
     '<details class="record-details"><summary>Record details & editions</summary><p>Original edition: '+escapeHtml(album.release_label||'Not yet selected')+'</p>'+
@@ -1018,6 +1017,7 @@ async function route(){
   try {
     const latest=await api('status');if(accountChanged(latest)){await clearArtworkCaches();await clearOfflineShelf();window.location.reload();return;}statusInfo=latest;document.querySelector('#offline-status').hidden=!offlineReadOnly;await syncArtworkCacheAccount(latest.authenticated?latest.account?.id:null);if(statusInfo.authenticated){applyTheme(statusInfo.theme);applyInterface(statusInfo.interface);}renderTurntable();
     if(generation!==routeGeneration)return;
+    collectionSearch.hidden=!statusInfo.authenticated;
     document.querySelector('#account-name').textContent=statusInfo.authenticated?statusInfo.account?.username||'owner':'';
     if(!statusInfo.authenticated){content.innerHTML=loginView();return;}
     let html;
@@ -1108,6 +1108,62 @@ function showModal(html){
   modal.setAttribute('aria-label',modalContent.querySelector('h2,h3')?.textContent||'AudioShelf dialogue');
   if(!modal.open)modal.showModal();
 }
+const collectionSearch=document.querySelector('#collection-search');
+function searchKey(text){
+  return text.normalize('NFKD').toLowerCase().replace(/\p{M}/gu,'').replace(/&/g,' and ').replace(/[^\p{L}\p{N}]/gu,'');
+}
+async function openCollectionSearch(){
+  showModal(`<h2>Search my shelf</h2>
+    <input type="search" id="collection-query" aria-label="Artist or album" placeholder="Artist or album" autocomplete="off">
+    <div id="collection-results" aria-live="polite">Opening your shelf…</div>`);
+  const input=modalContent.querySelector('#collection-query');
+  const results=modalContent.querySelector('#collection-results');
+  input.focus();
+  results.onclick=event=>{if(event.target.closest('a'))modal.close();};
+  input.onkeydown=event=>{
+    if(event.key==='Enter'&&!event.isComposing)results.querySelector('a')?.click();
+  };
+  let shelf;
+  try{shelf=await api('shelf');}
+  catch(error){results.textContent=error.message;return;}
+  if(!modal.open||!input.isConnected)return;
+  const artists=shelf.artists.map(a=>({key:searchKey(a.name),name:a.name,url:'#artist/'+id(a.id)}));
+  const albums=shelf.albums.map(a=>{
+    const by=a.artists.map(artist=>artist.name).join(', ');
+    return {key:searchKey(a.title),credit:searchKey(by),name:a.title,by,url:'#album/'+id(a.id)};
+  });
+  function render(){
+    const query=searchKey(input.value);
+    if(!query){results.textContent='Type an artist or album name to search your collection.';return;}
+    const words=input.value.split(/\s+/).map(searchKey).filter(Boolean);
+    function group(title,items){
+      const matches=[];
+      for(const item of items){
+        const rank=item.key===query?0:item.key.startsWith(query)?1:item.key.includes(query)?2:
+          words.every(word=>item.key.includes(word))?3:
+          item.credit&&words.every(word=>item.key.includes(word)||item.credit.includes(word))?4:-1;
+        if(rank>=0)matches.push({item,rank});
+      }
+      if(!matches.length)return '';
+      matches.sort((a,b)=>a.rank-b.rank||a.item.name.localeCompare(b.item.name));
+      return '<h3>'+title+' · '+matches.length+'</h3>'+matches.slice(0,12).map(({item})=>
+        '<a class="search-result" href="'+item.url+'"><strong>'+escapeHtml(item.name)+'</strong>'+
+        (item.by?'<small>'+escapeHtml(item.by)+'</small>':'')+'</a>').join('')+
+        (matches.length>12?'<p>Showing the first 12. Keep typing to narrow the results.</p>':'');
+    }
+    results.scrollTop=0;
+    results.innerHTML=(group('Artists',artists)+group('Albums',albums))||'No matches on your shelf.';
+  }
+  input.oninput=render;
+  render();
+}
+collectionSearch.addEventListener('click',openCollectionSearch);
+document.addEventListener('keydown',event=>{
+  if(event.key!=='/'||event.ctrlKey||event.altKey||event.metaKey||event.defaultPrevented||
+     collectionSearch.hidden||modal.open||event.target.closest('input,textarea,select,[contenteditable]'))return;
+  event.preventDefault();
+  openCollectionSearch();
+});
 async function albumSettings(){
   const a=currentAlbum;
   showModal('<h2>Record details</h2><p><strong>'+escapeHtml(a.title)+'</strong> · '+artistNames(a)+'</p>'+

@@ -215,3 +215,9 @@ button[aria-busy="true"]:after{content:"…";font-weight:800}
 .cover-wrap img.loan-sticker{width:32%;top:3%;right:3%}
 .album-flip-face>img.loan-face-sticker{width:32%;top:3%;right:3%}
 @media(max-width:520px){.cover-wrap img.loan-sticker{width:32%;top:3%;right:3%}}
+#collection-search{margin-left:auto;min-width:44px;min-height:44px;background:transparent;color:var(--ink);border:none;padding:8px;border-radius:50%}
+#collection-search[hidden]{display:none}
+#collection-search:hover{background:var(--line)}
+#collection-results{max-height:45dvh;overflow:auto;overflow-wrap:anywhere}
+#collection-results h3{margin:16px 0 0}
+#collection-results .search-result{padding:12px 0}

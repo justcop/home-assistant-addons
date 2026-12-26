@@ -116,6 +116,10 @@ const screenshotDir=process.env.AUDIOSHELF_SCREENSHOT_DIR;
       'Instant addition should never open the Spotify verification picker');
     await page.locator('.album-title').click();
     await page.getByRole('heading',{name:'The Original Album',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Search my shelf'}).click();
+    await page.locator('#collection-query').fill('original artist');
+    await page.locator('#collection-results a[href^="#album/"]').click();
+    await page.locator('#modal').waitFor({state:'hidden'});
     // Choosing an original edition remains available, but is separate from adding.
     await openAlbumSettings(page);
     await page.getByRole('button',{name:'Choose another tracklist'}).click();
