@@ -83,6 +83,27 @@ class ArtworkStoreTest(unittest.TestCase):
                 store.save({"name":"Not saved","image_png_base64":self._png(),"mappings":[]})
         self.assertFalse(store.MANIFEST.exists())
 
+    def test_large_song_gallery_keeps_a_hard_limit_and_allows_edits(self):
+        data = store._seed()
+        data["items"].extend(
+            {"id": f"art_{i}", "name": f"Song {i}", "file": f"art_{i}.gif",
+             "mappings": [{"kind": "song", "value": f"Artist — Song {i}"}]}
+            for i in range(4999 - len(data["items"]))
+        )
+        store._write_manifest(data)
+        upload = {"name": "Final slot", "image_png_base64": self._png(),
+                  "mappings": [{"kind": "song", "value": "Artist — Finale"}]}
+        saved = store.save(upload, request_id="gallery_last_slot")
+        self.assertEqual(len(store.gallery()["items"]), 5000)
+        self.assertEqual(store.resolve("song", "Artist — Finale"), saved["id"])
+        self.assertEqual(store.resolve("song", "Artist — Song 0"), "art_0")
+        self.assertEqual(store.save(upload, request_id="gallery_last_slot")["id"], saved["id"])
+        with self.assertRaisesRegex(ValueError, "full"):
+            store.save({"name": "Overflow", "image_png_base64": self._png()})
+        edited = store.save({"id": saved["id"], "name": "Updated", "mappings": upload["mappings"]})
+        self.assertEqual(edited["name"], "Updated")
+        self.assertEqual(len(store.gallery()["items"]), 5000)
+
     def test_bundled_images_cannot_be_deleted(self):
         with self.assertRaisesRegex(ValueError,"Bundled"):
             store.delete("gta_vi")
