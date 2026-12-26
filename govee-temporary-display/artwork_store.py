@@ -29,7 +29,7 @@ LOCK = threading.RLock()
 KINDS = {"game", "song", "artist", "album", "other"}
 ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,50}$")
 MAX_PNG_BYTES = 1_000_000
-MAX_ASSETS = 1500
+MAX_ASSETS = 5000
 
 SEEDS = (
     dict(id="gta_vi", name="GTA VI Sunset", file="gta_vi.png",
