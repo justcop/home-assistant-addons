@@ -6,6 +6,7 @@ combine fingerprint agreement, physical pauses and expected track timing.
 """
 
 import re
+import math
 import threading
 from copy import deepcopy
 from threading import RLock
@@ -21,7 +22,7 @@ PENDING_SCROBBLE_TTL = 180.0
 TRACK_RECHECK_SECONDS = 30.0
 UNKNOWN_DURATION_RECHECK_SECONDS = TRACK_RECHECK_SECONDS
 UNKNOWN_DURATION_SCROBBLE_SECONDS = 120.0
-LASTFM_MIN_TRACK_SECONDS = 30.0
+MIN_TRACK_SECONDS = 30.0
 
 
 def _normalise(value):
@@ -172,7 +173,7 @@ def scrobble_is_eligible(track, physical_now, completed=False):
         return False
     duration = float(track.get("duration") or 0.0)
     if track.get("duration_known"):
-        if duration <= LASTFM_MIN_TRACK_SECONDS:
+        if duration <= MIN_TRACK_SECONDS:
             return False
         trigger = track.get("scrobble_trigger_time")
         return trigger is not None and float(physical_now) >= float(trigger)
@@ -189,7 +190,7 @@ def scrobble_is_eligible(track, physical_now, completed=False):
         played = current_segment + previously_played
         starting_offset = max(0.0, session_start - inferred_track_start)
         estimated_duration = max(played, starting_offset + current_segment)
-        if estimated_duration <= LASTFM_MIN_TRACK_SECONDS:
+        if estimated_duration <= MIN_TRACK_SECONDS:
             return False
         required = min(estimated_duration / 2.0, 240.0)
         return played >= required
@@ -203,6 +204,33 @@ def scrobble_is_eligible(track, physical_now, completed=False):
         and float(confirmed_at) >= float(trigger)
         and not track.get("duration_recheck_pending")
     )
+
+
+def inferred_start(match, window_start, trimmed, fallback, max_shift=45):
+    """Fingerprint time is relative to the uploaded clip. Never extrapolate blindly."""
+    try:
+        offset = float(match["offset_seconds"])
+        start = float(window_start) + float(trimmed) - offset
+        if (math.isfinite(start) and start > 0 and offset >= 0
+                and abs(start - fallback) <= max_shift
+                and (not match.get("duration") or offset < float(match["duration"]))):
+            return start
+    except (TypeError, KeyError, ValueError, OverflowError):
+        pass
+    return fallback
+
+
+def schedule_recheck(track, now, confirmed):
+    """Preserve the original clock. Escalate to a fresh search on repeated overruns."""
+    end = expected_end(track)
+    if end is None or now < end:
+        return
+    track.setdefault("catalogue_end", end)
+    count = int(track.get("overruns", 0)) + 1
+    track["overruns"] = count
+    track["last_boundary"] = "same" if confirmed else "uncertain"
+    track["reacquiring"] = count >= 2
+    track["boundary_check_at"] = now + (5 if count >= 2 else 10)
 
 
 class TrackMonitor:
@@ -305,14 +333,14 @@ class TrackMonitor:
                 return due
             boundary = self.boundary
             anchor = float(boundary["anchor"])
-            for stage in BOUNDARY_STAGES:
+            for stage in ((17,) if boundary.get("tie") else BOUNDARY_STAGES):
                 if stage in boundary["requested"] or now < anchor + stage:
                     continue
                 boundary["requested"].add(stage)
                 due.append(self._request(
                     "boundary",
                     f"boundary_{stage}",
-                    anchor + 5.0 if stage == 10 and boundary["reason"] == "music_recovery" else anchor,
+                    anchor + {10: 5.0, 17: 10.0}.get(stage, 0.0),
                     anchor + stage,
                     stage=stage,
                     anchor=anchor,
@@ -357,7 +385,7 @@ class TrackMonitor:
 
         return due
 
-    def record_result(self, request_id, match):
+    def record_result(self, request_id, match, trimmed=0):
         spec = self.requests.pop(request_id, None)
         if spec is None or spec.get("generation") != self.generation:
             return {"accepted": False, "action": None}
@@ -411,130 +439,61 @@ class TrackMonitor:
         if boundary is None or float(spec.get("anchor")) != float(boundary["anchor"]):
             return {"accepted": False, "action": None}
         stage = int(spec["stage"])
-        boundary["results"][stage] = {
-            "key": key,
-            "match": deepcopy(match) if match else None,
-        }
-        if boundary["reason"] == "music_recovery":
-            # Frequent brief rests should not start overlapping searches.
-            # Expected-end checks and strong physical boundaries remain free
-            # to bypass this short recovery-only cooldown.
-            self.recovery_check_after = max(self.recovery_check_after, spec["end"] + 15.0)
+        rows = boundary["results"]
+        rows[stage] = dict(key=key, match=deepcopy(match), spec=spec, trimmed=trimmed)
+        wait = {"accepted": True, "action": None, "request": spec}
+        reason = boundary["reason"]
+        strong = boundary["strength"] in ("strong", "high")
+        if reason == "music_recovery":
+            self.recovery_check_after = max(self.recovery_check_after, spec["end"] + 15)
 
-        same = [row for row in boundary["results"].values() if row.get("key") == self.track_key]
-        alternatives = {}
-        for row in boundary["results"].values():
-            alt_key = row.get("key")
-            if alt_key and alt_key != self.track_key:
-                alternatives.setdefault(alt_key, []).append(row)
-        winner_key = max(alternatives, key=lambda item: len(alternatives[item]), default=None)
-
-        expected_rows = alternatives.get(self.expected_next_key, []) if self.expected_next_key else []
-        if (
-            expected_rows
-            and stage >= 5
-            and boundary["strength"] in ("strong", "high")
-            and (not same or len(expected_rows) >= 2)
-        ):
-            action = {
-                "accepted": True,
-                "action": "successor",
-                "confidence": (
-                    "high"
-                    if len(expected_rows) >= 2 and not same
-                    else "medium"
-                ),
-                "match": deepcopy(expected_rows[-1]["match"]),
-                "anchor": boundary["anchor"],
-                "reason": boundary["reason"],
-                "strength": boundary["strength"],
-                "previous_end": boundary["previous_end"],
-                "expected_next_match": True,
-                "request": spec,
-            }
+        # Compare audio in capture order. 0–3 and 0–5 overlap and count as ONE vote.
+        # A periodic probe was taken entirely before this boundary.
+        def finish(action, winner, confidence):
             self.boundary = None
-            return action
+            result = dict(accepted=True, action=action, confidence=confidence,
+                          anchor=boundary["anchor"], reason=reason,
+                          strength=boundary["strength"], previous_end=boundary["previous_end"],
+                          request=winner.get("spec", spec))
+            if action == "successor":
+                result.update(match=winner["match"],
+                              expected_next_match=winner["key"] == self.expected_next_key,
+                              start_timestamp=inferred_start(winner["match"], winner["spec"]["start"],
+                                                             winner["trimmed"], boundary["anchor"]))
+            return result
 
-        recovery_needs_fresh = (
-            boundary["reason"] == "music_recovery"
-            and boundary["strength"] == "medium"
-        )
-        fresh_winner = boundary["results"].get(10, {}).get("key") == winner_key
-        if winner_key and len(alternatives[winner_key]) >= 2 and (not recovery_needs_fresh or fresh_winner):
-            action = {
-                "accepted": True,
-                "action": "successor",
-                "confidence": "high" if not same else "medium",
-                "match": deepcopy(alternatives[winner_key][-1]["match"]),
-                "anchor": boundary["anchor"],
-                "reason": boundary["reason"],
-                "strength": boundary["strength"],
-                "previous_end": boundary["previous_end"],
-                "request": spec,
-            }
-            self.boundary = None
-            return action
-
-        if len(same) >= 2:
-            action = {
-                "accepted": True,
-                "action": "continuation",
-                "confidence": "high",
-                "anchor": boundary["anchor"],
-                "reason": boundary["reason"],
-                "request": spec,
-            }
-            self.boundary = None
-            return action
-
-        requested = boundary["requested"]
-        if 10 in requested and {3, 5, 10}.issubset(boundary["results"].keys()):
-            if same:
-                action = {
-                    "accepted": True,
-                    "action": "continuation",
-                    "confidence": "medium",
-                    "anchor": boundary["anchor"],
-                    "reason": boundary["reason"],
-                    "request": spec,
-                }
-                self.boundary = None
-                return action
-            if (
-                winner_key
-                and len(alternatives) == 1
-                and boundary["strength"] in ("strong", "high")
-            ):
-                action = {
-                    "accepted": True,
-                    "action": "successor",
-                    "confidence": "medium",
-                    "match": deepcopy(alternatives[winner_key][-1]["match"]),
-                    "anchor": boundary["anchor"],
-                    "reason": boundary["reason"],
-                    "strength": boundary["strength"],
-                    "previous_end": boundary["previous_end"],
-                    "request": spec,
-                }
-                self.boundary = None
-                return action
-
-            action = {
-                "accepted": True,
-                "action": "boundary_unresolved",
-                "anchor": boundary["anchor"],
-                "reason": boundary["reason"],
-                "request": spec,
-            }
-            self.boundary = None
-            return action
-
-        return {
-            "accepted": True,
-            "action": None,
-            "match": deepcopy(match) if match else None,
-            "request": spec,
-        }
+        if 3 not in rows:
+            return wait
+        if reason == "periodic_identity" and rows[3]["key"] == rows[0]["key"]:
+            return finish("successor", rows[3], "high")
+        if 5 not in rows:
+            return wait
+        first = {rows[n]["key"] for n in (0, 3, 5) if n in rows and rows[n]["key"]}
+        if not strong and first == {self.track_key} and rows[3]["key"] and rows[5]["key"]:
+            return finish("continuation", rows[5], "high")
+        if 10 not in rows:
+            return wait
+        later = rows[10]
+        heard = later["key"]
+        if heard == self.track_key:
+            return finish("continuation", later, "high" if heard in first else "medium")
+        if heard and heard in first:
+            return finish("successor", later, "high")
+        if strong and heard and not first:
+            return finish("successor", later, "medium")
+        if heard and first and (self.track_key in first or heard == self.expected_next_key):
+            # A new song may have started halfway through the first ten seconds.
+            # Acquire a disjoint 10–17 s sample instead of counting overlapping votes.
+            boundary["tie"] = True
+            if 17 not in rows:
+                return wait
+            if rows[17]["key"] == heard:
+                return finish("successor", rows[17], "high")
+            if rows[17]["key"] == self.track_key:
+                return finish("continuation", rows[17], "medium")
+        if first == {self.track_key} and not heard:
+            return finish("continuation", rows[5], "medium")
+        return finish("boundary_unresolved", later, "low")
 
 
 class PendingScrobbleQueue:

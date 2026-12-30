@@ -19,9 +19,9 @@ from config import *
 from integrations import (
     recognize_shazam,
     get_track_duration,
-    get_expected_next_track,
-    lastfm_enabled,
-    scrobble_to_lastfm,
+    get_expected_next_track, catalogue_fetch,
+    listening_enabled, LB_CUTOVER,
+    send_listen,
     lb_alerts,
     log,
 )
@@ -34,7 +34,7 @@ from track_reasoning import (
     PendingScrobbleQueue,
     AlbumIdentityGuard,
     identity_key,
-    expected_end,
+    expected_end, inferred_start, schedule_recheck,
     scrobble_identity_confident,
     scrobble_is_eligible,
     UNKNOWN_DURATION_SCROBBLE_SECONDS,
@@ -52,6 +52,8 @@ from mqtt_runtime import (
     subscribe_commands,
 )
 from scrobble_dispatcher import ScrobbleDispatcher, scrobble_event_id
+from turntable_health import TurntableHealth
+from side_catalogue import Catalogue, SideMemory, locate
 from runtime_presentation import current_track_presentation
 
 VERSION = os.environ.get("ADDON_VERSION", "Unknown")
@@ -61,6 +63,8 @@ FORMAT = alsaaudio.PCM_FORMAT_S16_LE
 state_lock = threading.Lock()
 recognition_session = RecognitionSession()
 track_monitor = TrackMonitor()
+side_memory = SideMemory()
+side_catalogue = Catalogue(catalogue_fetch, log)
 pending_scrobbles = PendingScrobbleQueue()
 scrobble_dispatcher = None
 album_identity_guard = AlbumIdentityGuard()
@@ -308,6 +312,7 @@ def publish_discovery():
         "runout_jitter": {"name": "Runout Phase Jitter", "topic": "runout_jitter", "icon": "mdi:chart-timeline-variant-shimmer", "domain": "sensor", "state_class": "measurement"},
         "hardware_mode": {"name": "Guardian Input Mode", "topic": "hardware_mode", "icon": "mdi:audio-input-stereo-minijack", "attr": True, "attr_topic": "hardware_health", "domain": "sensor"},
         "stereo_correlation": {"name": "Guardian L/R Correlation", "topic": "stereo_correlation", "icon": "mdi:compare-horizontal", "domain": "sensor", "state_class": "measurement"},
+        "turntable_health": {"name": "Turntable Health", "topic": "health", "icon": "mdi:chart-bell-curve", "attr": True, "attr_topic": "health_attributes", "domain": "sensor"},
         "side_session": {"name": "Vinyl Side Session", "topic": "side_session", "icon": "mdi:album", "attr": True, "attr_topic": "side_session_attributes", "domain": "sensor"},
         "experiment_status": {"name": "Guardian Experiment Harness", "topic": "experiment_status", "icon": "mdi:flask-outline", "attr": True, "attr_topic": "experiment_attributes", "domain": "sensor"},
         "shadow_disagreement": {"name": "Guardian Shadow Disagreement", "topic": "shadow_disagreement", "icon": "mdi:source-branch", "domain": "sensor"},
@@ -548,7 +553,7 @@ def _track_id(track):
 def _track_duration(match):
     duration = float((match or {}).get("duration") or 0.0)
     if duration <= 0 and match:
-        log(f"⏱️ Shazam supplied no usable duration for {_track_id(match)}; trying Apple, Last.fm and MusicBrainz.")
+        log(f"⏱️ Shazam supplied no usable duration for {_track_id(match)}; trying Apple and MusicBrainz.")
         duration = float(get_track_duration(
             match.get("title", ""),
             match.get("artist", ""),
@@ -584,6 +589,7 @@ def _make_track(match, session_start, start_timestamp, confidence, support=1,
         "duration_known": duration_known,
         "previously_played": previously_played,
         "source": "Shazam",
+        "release_year": match.get("release_year"),
         "recognition_status": "confirmed",
         "recognition_stage_seconds": int(stage_seconds or 0),
         "recognition_confidence": str(confidence or "low"),
@@ -607,48 +613,59 @@ def _make_track(match, session_start, start_timestamp, confidence, support=1,
     return track
 
 
-def _enrich_track_catalogue(track_snapshot):
-    """Attach expected-next album evidence without blocking recognition."""
-    if not isinstance(track_snapshot, dict):
-        return
-    album_adamid = track_snapshot.get("album_adamid")
-    if album_adamid in (None, ""):
-        return
-    expected = get_expected_next_track(
-        album_adamid,
-        current_adamid=track_snapshot.get("adamid"),
-        title=track_snapshot.get("title", ""),
-        artist=track_snapshot.get("artist", ""),
-    )
-    if not expected:
-        return
+def _enrich_track_catalogue(track, epoch, history):
+    """Validate the play again after network IO. Never hold the audio lock during lookup."""
+    def live():
+        return (epoch == side_memory.epoch and current_track is not None
+                and current_track["session_start_time"] == track["session_start_time"]
+                and identity_key(current_track) == identity_key(track))
 
-    updated = None
-    with state_lock:
-        if (
-            current_track is not None
-            and identity_key(current_track) == identity_key(track_snapshot)
-            and float(current_track.get("session_start_time") or 0.0)
-                == float(track_snapshot.get("session_start_time") or 0.0)
-        ):
-            current_track["expected_next"] = expected
+    def apply(fields):
+        with state_lock:
+            if not live():
+                return False
+            current_track.update(fields)
             track_monitor.update_track_metadata(current_track)
             updated = dict(current_track)
-    if updated:
-        log(
-            f"🧭 Album sequence hint: after {_track_id(updated)} expect "
-            f"{expected.get('title', 'next track')} - {expected.get('artist', '')}"
-        )
         _publish_track(updated)
+        return True
+
+    try:
+        sides = side_catalogue.candidates(track)
+        info = locate(sides, history)
+        if info.get("side"):
+            info["expected_next"] = info["side_next"]
+        elif track.get("album_adamid"):
+            info["expected_next"] = get_expected_next_track(
+                track["album_adamid"], current_adamid=track.get("adamid"),
+                title=track.get("title", ""), artist=track.get("artist", ""))
+        if not apply(info):
+            return
+        candidate = info.get("gap_candidate")
+        if not candidate or not listening_enabled():
+            return
+        def recognize(raw):
+            return recognize_fragment(raw, RECORDING_DIR, RATE, CHANNELS, AUDIO_ONSET_THRESHOLD,
+                                      MIN_AUDIO_SECONDS, recognize_shazam)
+        if not side_memory.confirm_gap(candidate, epoch, recognize):
+            apply({"gap_status": "Unconfirmed · no listen submitted"})
+            return
+        start = candidate["start_timestamp"]
+        recovered = _make_track(candidate, start, start, "high", support=2)
+        recovered["source"] = "Shazam · replay"
+        if (live() and scrobble_identity_confident(recovered)
+                and scrobble_is_eligible(recovered, track["start_timestamp"], completed=True)
+                and _send_scrobble(recovered)):
+            apply({"gap_status": "Confirmed by audio · queued"})
+    except Exception as exc:
+        log(f"Side lookup or gap review failed ({type(exc).__name__}). Audio recognition remains active.")
 
 
 def _start_track_enrichment(track):
-    if isinstance(track, dict) and track.get("album_adamid") not in (None, ""):
-        threading.Thread(
-            target=_enrich_track_catalogue,
-            args=(dict(track),),
-            daemon=True,
-        ).start()
+    if isinstance(track, dict):
+        epoch, history = side_memory.remember(track)
+        threading.Thread(target=_enrich_track_catalogue, args=(dict(track), epoch, history),
+                         daemon=True).start()
 
 
 def _publish_track(track, verified=False):
@@ -729,13 +746,14 @@ def initialise_scrobble_dispatcher():
     global scrobble_dispatcher
     scrobble_dispatcher = ScrobbleDispatcher(
         "/data/pending_scrobbles.json",
-        scrobble_to_lastfm,
+        send_listen,
         on_success=_on_scrobble_success,
         on_retry=_on_scrobble_retry,
         logger=log,
-        enabled=lastfm_enabled(),
+        enabled=listening_enabled(),
+        earliest_timestamp=LB_CUTOVER,
     )
-    if lastfm_enabled():
+    if listening_enabled():
         log(
             f"🎵 Scrobble delivery queue ready "
             f"({scrobble_dispatcher.pending_count} pending)."
@@ -762,7 +780,7 @@ def _send_scrobble(track, mark_current=False):
     if not event_id:
         return False
     already_delivered = scrobble_dispatcher.is_sent(event_id)
-    # Set delivery metadata before waking the worker so a very fast Last.fm
+    # Set delivery metadata before waking the worker so a very fast ListenBrainz
     # response cannot beat the current-track bookkeeping.
     track["scrobble_fired"] = True
     track["scrobble_queued"] = not already_delivered
@@ -786,7 +804,7 @@ def _send_scrobble(track, mark_current=False):
     if mqtt_client.is_connected():
         mqtt_client.publish(
             "vinyl_guardian/scrobble_status",
-            "Queued for Last.fm ⏳",
+            "Queued for ListenBrainz ⏳",
             retain=True,
         )
     return True
@@ -903,10 +921,7 @@ def process_audio_background(audio_data_bytes, song_start_timestamp, token, stag
             previously_played = float(paused.get("accumulated_playtime") or 0.0)
             log(f"▶️ Resuming track! Recovered {int(previously_played)}s playtime.")
 
-        raw_offset = float(best_match.get("offset_seconds") or 0.0)
-        start_ts = float(song_start_timestamp) + best_trimmed - raw_offset
-        if start_ts < 0:
-            start_ts = float(song_start_timestamp)
+        start_ts = inferred_start(best_match, song_start_timestamp, best_trimmed, song_start_timestamp, 1800)
 
         new_track = _make_track(
             best_match,
@@ -998,15 +1013,9 @@ def process_tracking_audio_background(audio_data_bytes, window_start_timestamp, 
         generation = request.get("generation")
 
     seconds = len(audio_data_bytes) / (RATE * CHANNELS * 2)
-    if seconds < 2.0:
-        with state_lock:
-            track_monitor.record_result(request_id, None)
-            if request.get("kind") == "periodic" and current_track is not None and generation == track_monitor.generation:
-                current_track["duration_recheck_pending"] = False
-                current_track["duration_recheck_confirmed_at"] = None
-        return
-
     try:
+        if seconds < 2.0:
+            raise ValueError("Insufficient buffered audio")
         match, trimmed_seconds = recognize_fragment(
             audio_data_bytes,
             RECORDING_DIR,
@@ -1027,10 +1036,14 @@ def process_tracking_audio_background(audio_data_bytes, window_start_timestamp, 
             or generation != track_monitor.generation
         ):
             return
-        action = track_monitor.record_result(request_id, match)
+        action = track_monitor.record_result(request_id, match, trimmed_seconds)
         if not action.get("accepted"):
             return
         action_name = action.get("action")
+        if action_name in ("successor", "correct_identity"):
+            # Reserve this generation through slow duration lookup. An earlier
+            # clock must not fire a second boundary while its successor is built.
+            current_track["resolving_until"] = time.time() + 40
         old_snapshot = dict(current_track)
 
     if action_name == "duration_rechecked":
@@ -1116,12 +1129,13 @@ def process_tracking_audio_background(audio_data_bytes, window_start_timestamp, 
         with state_lock:
             if current_track is None or generation != track_monitor.generation:
                 return
-            current_track["recognition_verified"] = True
-            current_track["recognition_confidence"] = "high"
+            if action.get("confidence") == "high":
+                current_track["recognition_verified"] = True
+                current_track["recognition_confidence"] = "high"
             old_end = expected_end(current_track)
             if old_end is not None and time.time() >= old_end:
-                current_track["expected_end_time"] = max(old_end + 15.0, time.time() + 10.0)
-                wake_up_time = current_track["expected_end_time"]
+                schedule_recheck(current_track, time.time(), True)
+                wake_up_time = current_track.get("boundary_check_at", old_end)
             updated = dict(current_track)
         if action.get("reason") == "music_recovery":
             log("↪️ Same song after a quiet passage; preserving playback and scrobble state.")
@@ -1138,9 +1152,11 @@ def process_tracking_audio_background(audio_data_bytes, window_start_timestamp, 
                 return
             old_end = expected_end(current_track)
             if old_end is not None and time.time() >= old_end:
-                current_track["expected_end_time"] = max(old_end + 15.0, time.time() + 8.0)
-                wake_up_time = current_track["expected_end_time"]
+                schedule_recheck(current_track, time.time(), False)
+                wake_up_time = current_track.get("boundary_check_at", old_end)
             current_track["scrobble_pending_reason"] = "Boundary not yet resolved"
+            updated = dict(current_track)
+        _publish_track(updated)
         context = "Quiet-passage check" if action.get("reason") == "music_recovery" else "Expected boundary"
         log(f"⚖️ {context} was inconclusive; keeping the current track and checking again later.")
         return
@@ -1151,14 +1167,17 @@ def process_tracking_audio_background(audio_data_bytes, window_start_timestamp, 
         successor = _make_track(
             successor_match,
             boundary_time,
-            boundary_time,
+            action.get("start_timestamp", boundary_time),
             action.get("confidence") or "medium",
             support=2 if action.get("confidence") == "high" else 1,
             conflicts=0,
-            stage_seconds=int(request.get("stage") or 0),
+            stage_seconds=int(action["request"].get("stage") or 0),
         )
 
         physical_end = float(action.get("previous_end") or boundary_time)
+        with state_lock:
+            if current_track is None or generation != track_monitor.generation or track_display_suppressed:
+                return
         pending_scrobbles.hold(
             old_snapshot,
             ended_at=boundary_time,
@@ -1173,7 +1192,7 @@ def process_tracking_audio_background(audio_data_bytes, window_start_timestamp, 
         )
 
         with state_lock:
-            if current_track is None or generation != track_monitor.generation:
+            if current_track is None or generation != track_monitor.generation or track_display_suppressed:
                 return
             current_track = successor
             scrobble_fired = False
@@ -1486,6 +1505,9 @@ def listen_and_identify():
     target = (RATE * recognition_session.final_stage + CHUNK - 1) // CHUNK
     trigger_chunks = 0
     buffer = bytearray()
+    health = TurntableHealth(log=log)
+    health_error = None
+    last_health, last_health_at = None, 0
     tracking_audio = deque(maxlen=max(1, int(RATE / CHUNK * 40.0)))
     music_gap_started = None
     feedback_buffer, feedback_max_chunks = [], int(RATE / CHUNK * 20.0)
@@ -1590,6 +1612,7 @@ def listen_and_identify():
                 feedback_buffer.clear()
                 buffer.clear()
                 tracking_audio.clear()
+                side_memory.reset()
                 music_gap_started = None
                 chunks = loud_chunks = silence_sleep = trigger_chunks = 0
                 with state_lock:
@@ -1630,6 +1653,7 @@ def listen_and_identify():
             buffer.clear()
             feedback_buffer.clear()
             tracking_audio.clear()
+            side_memory.reset()
             music_gap_started = None
             chunks = loud_chunks = silence_sleep = trigger_chunks = 0
 
@@ -1733,6 +1757,16 @@ def listen_and_identify():
             is_playing = frame["music_active"]
             rhythm_locked = frame["runout_locked"]
             turntable_on = frame["turntable_on"]
+            if health_error is None:
+                try:
+                    health.observe(frame, now, len(data)/(CHANNELS*2*RATE),
+                                   (audio_source_manager.selected_source or "default") if audio_source_manager else "default",
+                                   current_track)
+                except Exception as exc:
+                    health_error = "Health monitor paused · check logs"
+                    log(f"Health monitoring unavailable ({type(exc).__name__}). Playback continues.")
+            side_memory.observe(now, is_playing, rhythm_locked or not turntable_on,
+                                lambda start, end: _extract_audio_window(tracking_audio, start, end))
             has_played_music = frame["has_played_music"]
             continuous_silence = frame["seconds_since_music"]
             power_score = int(round(frame["motor_confidence"] * 100.0))
@@ -1973,9 +2007,17 @@ def listen_and_identify():
                 new_vinyl_status,
                 current_guardian_state,
             )
+            if (track_display_suppressed and current_state == "SLEEPING"
+                    and new_vinyl_status == "Playing" and not rhythm_locked):
+                with state_lock:
+                    current_track, app_state, scrobble_fired = None, "IDLE", False
+                    current_state, music_gap_started, trigger_chunks = "IDLE", None, 0
+                    recognition_session.invalidate()
+                    track_monitor.clear()
             if vinyl_status_changed and new_vinyl_status == "Runout Groove":
                 with state_lock:
                     track_display_suppressed = True
+                    track_monitor.clear()
                 # Runout is strong physical evidence that the musical segment
                 # has completed. This matters especially when catalogue duration
                 # is unavailable and the normal timer is deliberately conservative.
@@ -2068,7 +2110,17 @@ def listen_and_identify():
                     mqtt_client.publish('vinyl_guardian/diagnostics/mode', MODE_NAMES.get(diagnostics.get('mode'), 'Unavailable'), retain=True)
                     mqtt_client.publish('vinyl_guardian/diagnostics/attributes', json.dumps(diagnostics), retain=True)
                     hardware = experiment_snapshot.get("hardware") or {}
-                    side_summary = experiment_snapshot.get("side") or {}
+                    side_summary = dict(experiment_snapshot.get("side") or {})
+                    if current_track and new_vinyl_status == "Runout Groove":
+                        side_summary.update({k: current_track.get(k) for k in
+                                             ("album", "side", "following_side", "sleeve_back", "image")})
+                    report = health.snapshot()
+                    if health_error:
+                        report["status"] = health_error
+                    if report != last_health or now - last_health_at > 60:
+                        mqtt_client.publish("vinyl_guardian/health_attributes", json.dumps(report), retain=True)
+                        mqtt_client.publish("vinyl_guardian/health", report.get("status", "Learning baseline"), retain=True)
+                        last_health, last_health_at = report, now
                     shadows = experiment_snapshot.get("shadows") or {}
 
                     mqtt_client.publish(
@@ -2139,7 +2191,11 @@ def listen_and_identify():
                     mqtt_client.publish("vinyl_guardian/pop_texture", f"{min(250.0, norm_pop_texture):.1f}", retain=False)
                     mqtt_client.publish("vinyl_guardian/pop_volume", f"{min(250.0, norm_pop_volume):.1f}", retain=False)
 
-                    if not turntable_on:
+                    if lb_alerts and lb_alerts.active:
+                        scrob_str = "ListenBrainz · check token and connection"
+                    elif scrobble_dispatcher and scrobble_dispatcher.held_count:
+                        scrob_str = "Pre-cutover listens held · check configuration"
+                    elif not turntable_on:
                         scrob_str = "Off"
                     elif current_state == "SLEEPING" and current_track:
                         if current_track.get("scrobble_delivered"):
@@ -2147,7 +2203,7 @@ def listen_and_identify():
                         elif scrobble_fired:
                             attempts = int(current_track.get("scrobble_retry_attempts", 0))
                             scrob_str = (
-                                f"Queued for listening provider · retry {attempts + 1} ⏳"
+                                f"Queued for ListenBrainz · retry {attempts + 1} ⏳"
                                 if attempts
                                 else "Scrobble queued ⏳"
                             )
@@ -2165,8 +2221,8 @@ def listen_and_identify():
                                 scrob_str = f"In {m:02d}:{sec:02d} ⏳"
                             elif not scrobble_identity_confident(current_track) or not scrobble_is_eligible(current_track, physical_now_for_scrobble):
                                 scrob_str = "Eligible · confirming identity ⚖️"
-                            elif not lastfm_enabled():
-                                scrob_str = "Last.fm disabled"
+                            elif not listening_enabled():
+                                scrob_str = "ListenBrainz disabled"
                             else:
                                 scrob_str = "Queueing scrobble…"
                     else:
@@ -2283,6 +2339,8 @@ def listen_and_identify():
                             app_state = "COOLDOWN"
                     continue
 
+                if rhythm_locked or current_track.get("resolving_until", 0) > now:
+                    continue
                 if is_playing:
                     if music_gap_started is not None:
                         gap_seconds = max(0.0, now - music_gap_started)
@@ -2311,7 +2369,7 @@ def listen_and_identify():
                     if music_gap_started is None:
                         music_gap_started = now
 
-                end_hint = expected_end(current_track)
+                end_hint = current_track.get("boundary_check_at") or expected_end(current_track)
                 if (
                     end_hint is not None
                     and now >= end_hint
@@ -2320,7 +2378,7 @@ def listen_and_identify():
                     with state_lock:
                         track_monitor.start_boundary(
                             end_hint,
-                            "expected_end",
+                            "reacquire" if current_track.get("reacquiring") else "expected_end",
                             strength="strong",
                             previous_end=end_hint,
                         )

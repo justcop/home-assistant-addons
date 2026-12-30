@@ -15,8 +15,12 @@ echo "[$(date +"%Y-%m-%d %H:%M:%S")] ===========================================
 # Read configuration from options.json
 DEBUG_MODE=$(jq --raw-output '.debug_logging' /data/options.json)
 # Remove obsolete configuration keys through the Supervisor. Existing recording,
-# calibration, MQTT and Last.fm settings are left in place.
-for option in code_branch acoustid_key audio_threshold debug_one_shot mic_volume record_diagnostic_sample; do
+# calibration and MQTT settings are left in place.
+# Migrate only the optional attribution identifier. Never print option values.
+if jq -e '(.listening_analytics_username // "") == "" and (.lastfm_username // "") != ""' /data/options.json >/dev/null; then
+    bashio::addon.option listening_analytics_username "$(jq -r .lastfm_username /data/options.json)" || echo "Check Listening Analytics account in Configuration."
+fi
+for option in lastfm_password lastfm_api_key lastfm_api_secret code_branch acoustid_key audio_threshold debug_one_shot mic_volume record_diagnostic_sample; do
     if jq --exit-status --arg option "$option" 'has($option)' /data/options.json >/dev/null; then
         bashio::addon.option "$option" || echo "Could not remove obsolete option $option; it is ignored."
     fi

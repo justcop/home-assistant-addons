@@ -1,5 +1,11 @@
 # Changelog
 
+## Side recognition and turntable health
+
+- Check physical vinyl layouts, verify possible missed songs against buffered audio and resolve track changes in capture order.
+- Report speed, runout, input noise and record-specific click trends.
+- Use ListenBrainz exclusively. Preserve pre-cutover queue entries and separate Listening Analytics attribution.
+
 ## 5.10.7
 
 - Report accepted vinyl scrobbles to Listening Analytics using an optional URL and shared token.
