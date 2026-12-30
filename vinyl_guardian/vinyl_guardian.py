@@ -622,7 +622,7 @@ def _enrich_track_catalogue(track, epoch, history):
 
     def apply(fields):
         with state_lock:
-            if not live():
+            if not live() or track_display_suppressed:
                 return False
             current_track.update(fields)
             track_monitor.update_track_metadata(current_track)
@@ -653,7 +653,7 @@ def _enrich_track_catalogue(track, epoch, history):
         start = candidate["start_timestamp"]
         recovered = _make_track(candidate, start, start, "high", support=2)
         recovered["source"] = "Shazam · replay"
-        if (live() and scrobble_identity_confident(recovered)
+        if (live() and scrobble_identity_confident(current_track) and scrobble_identity_confident(recovered)
                 and scrobble_is_eligible(recovered, track["start_timestamp"], completed=True)
                 and _send_scrobble(recovered)):
             apply({"gap_status": "Confirmed by audio · queued"})
@@ -676,6 +676,10 @@ def _publish_track(track, verified=False):
     if guard is not None:
         guard.observe(track)
     with state_lock:
+        if (not current_track
+                or current_track.get("session_start_time") != track.get("session_start_time")
+                or identity_key(current_track) != identity_key(track)):
+            return
         if verified:
             track_display_suppressed = False
         status = current_display_status

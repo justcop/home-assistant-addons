@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runtime_presentation import current_track_presentation
+from track_reasoning import identity_key
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,6 +81,7 @@ class RunoutSuppressionIntegrationTests(unittest.TestCase):
         env = {
             "state_lock": threading.Lock(),
             "track_display_suppressed": True,
+            "current_track": {"title": "A", "artist": "Artist"}, "identity_key": identity_key,
             "current_display_status": "Playing",
             "app_state": "SLEEPING",
             "mqtt_client": mqtt,
@@ -96,6 +98,9 @@ class RunoutSuppressionIntegrationTests(unittest.TestCase):
         publish_track(track, verified=True)
         self.assertFalse(env["track_display_suppressed"])
         self.assertEqual(mqtt.messages[-2][1], "A - Artist")
+        count = len(mqtt.messages)
+        publish_track({"title": "Stale", "artist": "Artist"}, verified=True)
+        self.assertEqual(count, len(mqtt.messages))
 
 
 if __name__ == "__main__":

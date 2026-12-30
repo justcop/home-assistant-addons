@@ -64,7 +64,8 @@ class Catalogue:
                 return self.cache[key][1]
             sides = []
             try:
-                query = 'release:' + json.dumps(album, ensure_ascii=False) + ' AND format:Vinyl'
+                query = 'release:' + json.dumps(album, ensure_ascii=False) + (
+                    ' AND format:(Vinyl OR 12Vinyl OR 10Vinyl OR 7Vinyl OR 12*Vinyl OR 10*Vinyl OR 7*Vinyl)')
                 results = self.fetch("release/", {"query": query, "limit": 40})
                 releases = [r for r in results.get("releases", [])
                             if normal(r.get("title")) == key and re.fullmatch(
@@ -140,6 +141,8 @@ def locate(sides, history):
         result["sleeve_back"] = f"https://coverartarchive.org/release/{back}/back-500"
     if gap and scrobble_identity_confident(now) and gap["duration"] > 30:
         prev = history[-2]
+        if prev.get("recognition_conflicts") or now.get("recognition_conflicts"):
+            return result
         start = prev["start_timestamp"] + (prev.get("duration") or 0)
         if prev.get("duration_known") and abs(now["start_timestamp"] - start - gap["duration"]) <= 12:
             result["gap_candidate"] = dict(gap, start_timestamp=start)
@@ -200,6 +203,6 @@ class SideMemory:
                 offset = float(heard["offset_seconds"])
             except (TypeError, KeyError, ValueError):
                 return False
-            if not abs(t + trim - offset - start) <= 6:
+            if not (0 <= offset < duration and abs(t + trim - offset - start) <= 6):
                 return False
         return epoch == self.epoch
