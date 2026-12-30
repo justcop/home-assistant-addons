@@ -381,6 +381,9 @@ class TrackReasoningTests(unittest.TestCase):
         first = monitor.record_result(by_stage[3]["id"], match("B", "2"))
         self.assertIsNone(first["action"])
         second = monitor.record_result(by_stage[5]["id"], match("B", "2"))
+        self.assertIsNone(second["action"])
+        fresh = monitor.due_requests(expected_end(current) + 10, current)[0]
+        second = monitor.record_result(fresh["id"], match("B", "2"))
         self.assertEqual(second["action"], "successor")
         self.assertEqual(second["confidence"], "high")
         self.assertEqual(second["match"]["title"], "B")
@@ -395,6 +398,9 @@ class TrackReasoningTests(unittest.TestCase):
         by_stage = {r["stage"]: r for r in requests}
         monitor.record_result(by_stage[3]["id"], match("Mashup source", "9"))
         result = monitor.record_result(by_stage[5]["id"], match("B", "2"))
+        self.assertIsNone(result["action"])
+        fresh = monitor.due_requests(expected_end(current) + 10, current)[0]
+        result = monitor.record_result(fresh["id"], match("B", "2"))
         self.assertEqual(result["action"], "successor")
         self.assertTrue(result["expected_next_match"])
         self.assertEqual(result["match"]["title"], "B")

@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runtime_presentation import current_track_presentation
+from track_reasoning import identity_key
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,59 +23,22 @@ def load_function(path, name, env):
     return env[name]
 
 
-class LastFmAttemptTests(unittest.TestCase):
-    def test_success_and_failure_are_reported_to_retry_queue(self):
-        path = ROOT / "integrations.py"
-        messages = []
-
-        class Success:
-            def scrobble(self, **kwargs):
-                self.kwargs = kwargs
-
-        def submit(network, artist, title, timestamp, album):
-            network.scrobble(
-                artist=artist,
-                title=title,
-                timestamp=int(float(timestamp)),
-                album=album,
-            )
-            return {
-                "source": "vinyl",
-                "artist": artist,
-                "title": title,
-                "timestamp": int(float(timestamp)),
-            }
-
-        success = Success()
-        env = {
-            "lastfm_network": success,
-            "source_reporter": None,
-            "submit_scrobble": submit,
-            "log": messages.append,
-        }
-        attempt = load_function(path, "scrobble_to_lastfm", env)
-        self.assertTrue(attempt("Artist", "Title", 1234.9, "Album"))
-        self.assertEqual(success.kwargs["timestamp"], 1234)
-
-        class Failure:
-            def scrobble(self, **kwargs):
-                raise RuntimeError("offline")
-
-        env = {
-            "lastfm_network": Failure(),
-            "source_reporter": None,
-            "submit_scrobble": submit,
-            "log": messages.append,
-        }
-        attempt = load_function(path, "scrobble_to_lastfm", env)
-        self.assertFalse(attempt("Artist", "Title", 1234, "Album"))
-        self.assertTrue(any("scrobble failed" in message.lower() for message in messages))
-
-    def test_unconfigured_lastfm_is_not_reported_as_success(self):
-        path = ROOT / "integrations.py"
-        env = {"lastfm_network": None, "log": lambda _message: None}
-        attempt = load_function(path, "scrobble_to_lastfm", env)
-        self.assertFalse(attempt("Artist", "Title", 1234, "Album"))
+class ListenBrainzAttemptTests(unittest.TestCase):
+    def test_queue_keeps_failed_and_missing_tokens_and_never_resends_for_attribution(self):
+        from unittest.mock import Mock
+        submit = Mock(side_effect=[OSError("offline"), {"source": "vinyl"}])
+        reporter = Mock()
+        reporter.enqueue.side_effect = OSError("disk")
+        env = dict(LB_TOKEN="", lb_alerts=Mock(), log=Mock(), source_reporter=reporter,
+                   submit_listenbrainz=submit, ListenBrainzAuthError=ValueError)
+        attempt = load_function(ROOT / "integrations.py", "send_listen", env)
+        self.assertFalse(attempt("Artist", "Title", 1234))
+        submit.assert_not_called()
+        env["LB_TOKEN"] = "test"
+        self.assertFalse(attempt("Artist", "Title", 1234))
+        self.assertTrue(attempt("Artist", "Title", 1234.9))
+        submit.assert_called_with("test", "Artist", "Title", 1234, None)
+        reporter.enqueue.assert_called_once()
 
 
 class RuntimeStatusTests(unittest.TestCase):
@@ -117,6 +81,7 @@ class RunoutSuppressionIntegrationTests(unittest.TestCase):
         env = {
             "state_lock": threading.Lock(),
             "track_display_suppressed": True,
+            "current_track": {"title": "A", "artist": "Artist"}, "identity_key": identity_key,
             "current_display_status": "Playing",
             "app_state": "SLEEPING",
             "mqtt_client": mqtt,
@@ -133,6 +98,9 @@ class RunoutSuppressionIntegrationTests(unittest.TestCase):
         publish_track(track, verified=True)
         self.assertFalse(env["track_display_suppressed"])
         self.assertEqual(mqtt.messages[-2][1], "A - Artist")
+        count = len(mqtt.messages)
+        publish_track({"title": "Stale", "artist": "Artist"}, verified=True)
+        self.assertEqual(count, len(mqtt.messages))
 
 
 if __name__ == "__main__":

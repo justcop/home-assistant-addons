@@ -1,4 +1,4 @@
-"""Persistent, non-blocking Last.fm delivery queue for Vinyl Guardian."""
+"""Persistent, non-blocking ListenBrainz delivery queue for Vinyl Guardian."""
 
 import hashlib
 import json
@@ -47,6 +47,7 @@ class ScrobbleDispatcher:
         enabled=True,
         clock=time.time,
         autostart=True,
+        earliest_timestamp=0,
     ):
         self.path = os.fspath(path)
         self.backup_path = self.path + ".backup"
@@ -56,6 +57,7 @@ class ScrobbleDispatcher:
         self.logger = logger or (lambda _message: None)
         self.enabled = bool(enabled)
         self.clock = clock
+        self.earliest_timestamp = int(earliest_timestamp or 0)
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -66,7 +68,7 @@ class ScrobbleDispatcher:
         if self.enabled and autostart:
             self._thread = threading.Thread(
                 target=self._worker,
-                name="vinyl-lastfm",
+                name="vinyl-listenbrainz",
                 daemon=True,
             )
             self._thread.start()
@@ -142,6 +144,11 @@ class ScrobbleDispatcher:
         with self._lock:
             return len(self._pending)
 
+    @property
+    def held_count(self):
+        with self._lock:
+            return sum(int(row.get("timestamp", 0)) < self.earliest_timestamp for row in self._pending)
+
     def is_pending(self, event_id):
         with self._lock:
             return any(row.get("event_id") == event_id for row in self._pending)
@@ -184,7 +191,8 @@ class ScrobbleDispatcher:
         now = float(self.clock() if now is None else now)
         with self._lock:
             due = next(
-                (dict(row) for row in self._pending if float(row.get("next_attempt", 0)) <= now),
+                (dict(row) for row in self._pending if int(row.get("timestamp", 0)) >= self.earliest_timestamp
+                 and float(row.get("next_attempt", 0)) <= now),
                 None,
             )
         if due is None:
@@ -199,7 +207,7 @@ class ScrobbleDispatcher:
                 due.get("album") or None,
             ))
         except Exception as exc:
-            self.logger(f"🚨 Last.fm delivery worker error: {exc}")
+            self.logger(f"🚨 ListenBrainz delivery worker error: {type(exc).__name__}")
 
         callback = None
         callback_payload = None
@@ -228,14 +236,16 @@ class ScrobbleDispatcher:
             try:
                 callback(callback_payload)
             except Exception as exc:
-                self.logger(f"⚠️ Last.fm queue callback failed: {exc}")
+                self.logger(f"⚠️ ListenBrainz queue callback failed: {exc}")
         return True
 
     def _next_wait(self):
         with self._lock:
             if not self._pending:
                 return 60.0
-            next_attempt = min(float(row.get("next_attempt", 0)) for row in self._pending)
+            next_attempt = min((float(row.get("next_attempt", 0)) for row in self._pending
+                                if int(row.get("timestamp", 0)) >= self.earliest_timestamp),
+                               default=self.clock() + 60)
         return max(0.25, min(60.0, next_attempt - float(self.clock())))
 
     def _worker(self):

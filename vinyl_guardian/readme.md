@@ -1,10 +1,10 @@
 🎵 Vinyl Guardian
 Artist conflict protection: repeated Shazam agreement does not override a conflicting expected album artist. An unknown-album match that changes artist after two confident tracks from the same album is also held. Fresh verification can correct the identity, but repeated agreement on the suspect identity cannot release its scrobble. Metadata is never rewritten from album context alone. The pending reason is exposed in track attributes. Context expires after twelve minutes; ordinary catalogue-backed artist changes remain supported. A genuine artist change with missing album metadata can therefore be held conservatively.
 Vinyl Guardian is a custom Home Assistant Add-on that bridges the gap between your analog record player and your digital smart home.
-By listening to the audio output of your turntable, Vinyl Guardian automatically detects when the needle drops, records a short snippet, identifies the song using Shazam, and publishes the track metadata natively to Home Assistant via MQTT. It even includes bulletproof, native Last.fm scrobbling that perfectly mimics digital media players.
+By listening to the audio output of your turntable, Vinyl Guardian automatically detects when the needle drops, records a short snippet, identifies the song using Shazam, and publishes the track metadata natively to Home Assistant via MQTT. See [current playback and health features](README.md).
 ✨ Features
 Zero-Key Shazam Recognition: Uses the shazamio library to fingerprint and identify tracks completely free, with no API keys or rate limits to worry about.
-Reliable Last.fm Scrobbling: Tracks longer than 30 seconds become eligible after 50% of their duration or four minutes. Delivery runs outside the audio loop, persists across restarts and retries transient failures without losing the original play timestamp.
+Reliable ListenBrainz Scrobbling: Tracks longer than 30 seconds become eligible after 50% of their duration or four minutes. Delivery runs outside the audio loop, persists across restarts and retries transient failures without losing the original play timestamp.
 Smart Needle-Lift Detection: Silence pauses scrobble eligibility. Playback identity is retained for at least 30 seconds while power remains on, so internal rests are not mistaken for a needle lift. Confirmed power-off clears playback promptly.
 Resilient MQTT Auto-Discovery: Home Assistant entities use availability/LWT, reconnect automatically after broker outages, and restore live state and subscriptions without restarting the add-on.
 Audio Health Monitoring: Actively monitors the audio stream and warns you in the Add-on logs if your audio is clipping or too quiet.
@@ -28,15 +28,14 @@ then falls back to title/artist searches in both. Search results are validated
 against the recognised song, with the reported album preferred when present;
 covers, live versions and ambiguous lengths are rejected. Successful durations
 are cached for the running process. If Apple cannot supply a usable length,
-Last.fm's track.getInfo is tried with the existing Last.fm API key, then
-MusicBrainz recording search. Last.fm is skipped when no key is configured.
+Guardian tries MusicBrainz recording search.
 MusicBrainz results need a high search score plus matching artist and title;
 release-specific lengths are preferred when the album matches. Descriptors
 for live, remix or demo recordings are checked as well as titles. All providers
 reject zero, invalid or conflicting lengths rather than inventing a duration.
 MusicBrainz calls are spaced at least 1.1 seconds apart and back off for one
 minute on HTTP 429. Logs identify the successful source or lookup failure
-without exposing the Last.fm key. If every provider fails, playback uses the
+without exposing credentials. If every provider fails, playback uses the
 periodic Shazam and two-minute confirmation fallback below.
 
 When a recognised song has no available duration, the engine rechecks Shazam
@@ -434,6 +433,6 @@ audio and levels above its clipping safety limit.
 
 ### Runtime reliability
 
-MQTT uses a retained availability topic and last-will. Broker outages no longer require an add-on restart: subscriptions, discovery and the actual current runtime state are restored on reconnect. Last.fm submissions are persisted under `/data/pending_scrobbles.json`, delivered outside the audio capture loop and retried after transient failures. Replaying the same song is allowed because deduplication is by physical play start timestamp, not title alone.
+MQTT uses a retained availability topic and last-will. Broker outages no longer require an add-on restart: subscriptions, discovery and the actual current runtime state are restored on reconnect. ListenBrainz submissions are persisted under `/data/pending_scrobbles.json`, delivered outside the audio capture loop and retried after transient failures. Replaying the same song is allowed because deduplication is by physical play start timestamp, not title alone.
 
 Detector thresholds and capture gain are calibration-owned; the former manual overrides have been removed. Supported add-on architectures are `amd64` and `aarch64`, matching the current multi-architecture Home Assistant Python base.

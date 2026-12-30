@@ -9,19 +9,10 @@ configuration:
     description: Token from ListenBrainz settings; used for vinyl listens from the cutover.
   listenbrainz_cutover:
     name: ListenBrainz cutover (Unix seconds)
-    description: Use the same timestamp as Listening Analytics. Zero retains the legacy provider.
-  lastfm_username:
-    name: Last.fm username
-    description: Account to scrobble identified music to.
-  lastfm_password:
-    name: Last.fm password
-    description: Password for Last.fm authentication.
-  lastfm_api_key:
-    name: Last.fm API key
-    description: API key for scrobbling.
-  lastfm_api_secret:
-    name: Last.fm API secret
-    description: API secret for scrobbling.
+    description: Earliest play timestamp for ListenBrainz delivery. Older queued entries are preserved without sending. Zero allows all.
+  listening_analytics_username:
+    name: Listening Analytics account
+    description: Account name used by Listening Analytics to attribute vinyl listens. No password required.
   mqtt_broker:
     name: MQTT broker
     description: Broker used for sensors and the Continue Calibration button.
