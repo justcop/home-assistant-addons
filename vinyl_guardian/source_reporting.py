@@ -122,6 +122,7 @@ class SourceReporter:
         if not token or not username:
             raise ValueError("Source reporting needs a token and Listening Analytics username")
         self.path = Path(path)
+        self._last_pending = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.url = url.rstrip("/") + "/api/source-reports"
         self.token, self.username, self.log = token, username, log
@@ -152,6 +153,9 @@ class SourceReporter:
     def flush(self, post=requests.post):
         with self.connect() as db:
             rows = db.execute("SELECT id,payload FROM pending ORDER BY created,id LIMIT 20").fetchall()
+        if not rows and self._last_pending != 0:
+            self.log("Listening Analytics attribution queue empty.")
+            self._last_pending = 0
         for key, payload in rows:
             try:
                 response = post(self.url, json=json.loads(payload),
@@ -163,8 +167,12 @@ class SourceReporter:
                     db.execute("DELETE FROM pending WHERE id=?", (key,))
             except Exception as exc:
                 # Exceptions/URLs/headers can contain credentials; log only type.
+                self._last_pending = len(rows)
                 self.log(f"Listening Analytics notification pending ({type(exc).__name__}); will retry.")
                 return False
+        if rows:
+            self._last_pending = len(rows)
+            self.log(f"Listening Analytics acknowledged {len(rows)} vinyl report(s).")
         return True
 
     def start(self):

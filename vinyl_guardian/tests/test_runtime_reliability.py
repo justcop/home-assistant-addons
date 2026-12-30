@@ -105,3 +105,24 @@ class RunoutSuppressionIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShutdownTests(unittest.TestCase):
+    def test_repeat_signal_during_log_cannot_interrupt_or_repeat_cleanup(self):
+        from unittest.mock import Mock
+        mqtt = Mock()
+        mqtt.is_connected.return_value = False
+        counter, queue = Mock(), Mock()
+        env = dict(shutdown_started=False, stylus_usage=counter, scrobble_dispatcher=queue,
+                   inp=None, dataset_collector=None, experiment_harness=None,
+                   mqtt_client=mqtt, sys=sys)
+        handler = load_function(ROOT / "vinyl_guardian.py", "signal_handler", env)
+        def interrupted_log(message):
+            handler(15, None)
+            raise RuntimeError("reentrant call inside stdout")
+        env["log"] = interrupted_log
+        with self.assertRaises(SystemExit):
+            handler(15, None)
+        counter.flush.assert_called_once()
+        queue.close.assert_called_once()
+        mqtt.disconnect.assert_called_once()
