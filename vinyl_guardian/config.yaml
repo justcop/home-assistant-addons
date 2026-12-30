@@ -1,7 +1,7 @@
 name: Vinyl Guardian
 description: Identifies vinyl sides and tracks, monitors turntable health and submits
   listens to ListenBrainz.
-version: 5.10.29
+version: 5.10.30
 slug: vinyl_guardian
 image: ghcr.io/justcop/vinyl-guardian-{arch}
 init: false
