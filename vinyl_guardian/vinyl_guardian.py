@@ -107,8 +107,21 @@ requested_diagnostic_action = None
 current_display_status = "Powered Off"
 current_engine_status = "Off"
 
+shutdown_started = False
+
+
 def signal_handler(sig, frame):
-    log("🛑 Shutting down gracefully...")
+    global shutdown_started
+    # The supervisor and the service wrapper may signal us back to back.
+    # Never enter logging, flushing or the MQTT shutdown twice.
+    if shutdown_started:
+        return
+    shutdown_started = True
+    try:
+        log("🛑 Shutting down gracefully...")
+    except RuntimeError:
+        # The first signal may itself interrupt a buffered stdout write.
+        pass
     try:
         if stylus_usage is not None:
             stylus_usage.flush()

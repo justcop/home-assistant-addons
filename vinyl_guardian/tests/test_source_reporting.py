@@ -90,3 +90,16 @@ def test_listenbrainz_auth_error_is_actionable():
     post = Mock(return_value=Mock(status_code=401))
     with pytest.raises(ListenBrainzAuthError, match="rejected the user token"):
         submit_listenbrainz("invalid", "Artist", "Song", 1234, post=post)
+
+
+def test_reporter_shows_recovery_without_exposing_metadata_or_repeating(tmp_path):
+    messages = []
+    reporter = SourceReporter(tmp_path/"reports", "http://analyser:8099", "secret",
+                              "account", log=messages.append)
+    reporter.enqueue({"source":"vinyl","timestamp":1234,"title":"private title"})
+    assert not reporter.flush(Mock(side_effect=TimeoutError))
+    assert reporter.flush(Mock(return_value=Mock(status_code=200,json=lambda:{"ok":True})))
+    assert reporter.flush() and reporter.flush()
+    assert "acknowledged 1" in messages[-2]
+    assert sum("queue empty" in message for message in messages) == 1
+    assert not any("private" in message or "secret" in message for message in messages)
