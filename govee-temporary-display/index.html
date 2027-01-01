@@ -35,7 +35,7 @@ canvas{width:100%;height:auto;aspect-ratio:52/32;image-rendering:pixelated;borde
 .chip strong{font-weight:700;color:#b9ccff}.chip span{overflow-wrap:anywhere}.chip button{border:none;background:#4c5a78;padding:0 7px;min-height:25px;border-radius:20px}
 #gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:11px}
 .artcard{border:1px solid #414d68;background:#151d31;border-radius:13px;padding:9px;min-width:0}
-.artcard.active{border-color:#9cbbff;box-shadow:0 0 0 2px #7a9bda55}
+.artcard[aria-pressed=true]{border-color:#9cbbff;box-shadow:0 0 0 2px #7a9bda55}
 .artcard img{width:100%;aspect-ratio:52/32;object-fit:fill;image-rendering:pixelated;background:#020306;border-radius:6px;display:block}
 .artcard h3{font-size:13px;margin:8px 0 2px;line-height:1.3;overflow-wrap:anywhere}
 .artcard p{font-size:12px;margin:0 0 7px;overflow-wrap:anywhere;min-height:17px}
@@ -49,15 +49,42 @@ hr{border:0;border-top:1px solid #37415c;margin:16px 0}
 @media(max-width:900px){.layout{grid-template-columns:1fr}.card.gallery{order:2}main{padding:12px}#gallery{grid-template-columns:repeat(auto-fill,minmax(135px,1fr))}}
 @media(max-width:430px){.sliders{grid-template-columns:1fr}.formrow{grid-template-columns:1fr}.badges{width:100%}button{padding:9px 11px}#gallery{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .game-library{margin-top:16px}.game-row{border-top:1px solid var(--line);padding:12px 0}.game-row summary{cursor:pointer;font-weight:650}.game-art{display:flex;align-items:center;gap:8px;margin:8px 0;flex-wrap:wrap}.game-art img{width:104px;aspect-ratio:52/32;image-rendering:pixelated;border-radius:6px}.game-art span{flex:1;min-width:100px;overflow-wrap:anywhere}.game-art button{flex:0 0 auto}.game-settings{display:flex;gap:8px;align-items:end;flex-wrap:wrap}.game-settings>div{flex:1;min-width:145px}
+#editor{margin:12px 0}#editor>summary{color:var(--accent);padding:8px 0;cursor:pointer;font-weight:650}
+#editor section{max-width:740px;margin:auto}
+#sections,.albumHead,.artist summary{display:flex;gap:8px;align-items:center}
+#sections{margin-bottom:8px}#sections button{background:transparent;border-color:transparent;color:var(--muted);font-weight:650}
+#sections [aria-pressed=true]{color:#101526;background:#aac3ff}
+#search{margin-bottom:14px;font-size:16px}
+#gallery.music{display:block}
+.artist{border-top:1px solid var(--line)}
+.artist summary{padding:15px 2px;cursor:pointer;list-style:none}
+.artist summary::-webkit-details-marker{display:none}
+.artist summary:before{content:'›';color:var(--accent);font:24px/1 system-ui}
+.artist[open] summary:before{transform:rotate(90deg)}
+.artist summary strong,.albumHead h3{overflow-wrap:anywhere;flex:1}
+.artist summary small{white-space:nowrap}
+.artist[open] summary strong{color:#bcd1ff}
+.albumHead{min-height:44px;margin:4px 0 6px}
+.albumHead h3{font-size:15px;margin:0}
+.albumHead button{font-size:24px;line-height:1;width:42px;padding:0}
+.strip{display:flex;overflow-x:auto;gap:12px;scroll-snap-type:x proximity;padding:4px 3px 12px;margin-bottom:12px;scrollbar-color:#536994 transparent;scrollbar-width:thin}
+.strip .artcard{flex:0 0 clamp(140px,36vw,190px);scroll-snap-align:start}
+.artcard{text-align:left;display:flex;flex-direction:column;gap:7px;align-items:stretch}
+.caption{font-size:14px;font-weight:600;overflow-wrap:anywhere}
+#games{margin:0 0 18px;box-shadow:none}
+.game-settings>div{min-width:min(145px,100%);overflow:hidden}
+.game-row summary,#status{overflow-wrap:anywhere}
+@media(max-width:430px){#sections{gap:2px}#sections button{padding:8px}#games{padding:10px}}
 </style>
 </head>
 <body><main>
 <header>
- <div><div class="eyebrow">Govee H6631 · 52 × 32 LEDs</div><h1>Pixel Studio</h1><p>Crop and save artwork, then associate it with a game, song or anything else.</p></div>
+ <div><div class="eyebrow">Govee H6631 · 52 × 32 LEDs</div><h1>Pixel Studio</h1><p>Browse your artwork or select a tile to preview and edit it.</p></div>
  <div class="badges"><span class="badge" id="storageBadge">Checking storage…</span><span class="badge" id="displayBadge">Checking display…</span><span class="badge" id="haBridgeBadge">Checking HA artwork bridge…</span></div>
 </header>
 <div id="storageWarning" class="hidden" role="alert"></div>
-<div class="layout">
+ <div class="status" id="status" role="status" aria-live="polite">Opening gallery…</div>
+<details id="editor"><summary>Artwork editor</summary>
 <section class="card" aria-label="Artwork editor">
  <div class="sectionhead"><h2 id="editorTitle">Create artwork</h2><button class="secondary small" id="newButton">+ New image</button></div>
  <div id="dropzone"><strong>Choose an image or drop it here</strong><small>PNG, JPG, WebP or animated GIF · cropping happens in your browser</small><input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Choose artwork image"></div>
@@ -71,7 +98,10 @@ hr{border:0;border-top:1px solid #37415c;margin:16px 0}
  </div>
  <hr>
  <div class="field"><label for="artName">Artwork name</label><input id="artName" maxlength="90" placeholder="e.g. Final Fantasy VII"></div>
- <div class="field"><label>Automatic matching rules</label><small>Use PS5 Games below to configure multiple rotating backgrounds. Existing game matching rules remain supported. Song, artist and album rules are saved for other automations to call later.</small></div>
+ <div class="formrow"><div><label for="artist">Artist</label><input id="artist" maxlength="200"></div>
+ <div><label for="album">Album</label><input id="album" maxlength="200"></div></div>
+ <div class="field"><label for="track">Track number (optional)</label><input id="track" type="number" min="1" max="9999"><small>Music labels organise your library without changing playback rules.</small></div>
+ <div class="field"><label>Automatic matching rules</label><small>Use the Games section to configure multiple rotating backgrounds. Existing game matching rules remain supported. For songs, enter Artist — Track title.</small></div>
  <div id="mappingList" aria-label="Saved matching rules"></div>
  <div class="formrow">
   <div><label for="matchKind">Type</label><select id="matchKind"><option value="game">Game</option><option value="song">Song</option><option value="artist">Artist</option><option value="album">Album</option><option value="other">Other</option></select></div>
@@ -81,16 +111,15 @@ hr{border:0;border-top:1px solid #37415c;margin:16px 0}
  <div class="actions"><button id="show" class="secondary" disabled>Preview on Govee · 30s</button><button id="save">Save to storage drive</button><button id="timerPreview" class="secondary" disabled>Preview with timer</button></div>
  <div class="actions"><button id="delete" class="ghost danger hidden">Delete saved image</button></div>
  <p class="subtext" id="selectedInfo">Choose an image or select an existing artwork below.</p>
-</section>
+</section></details>
 <section class="card gallery" aria-label="Saved artwork gallery">
- <div class="sectionhead"><div><h2>Your artwork</h2><small id="itemCount">Loading gallery…</small></div><button class="secondary small" id="refresh">Refresh</button></div>
+ <div class="sectionhead"><div><nav id="sections" aria-label="Artwork sections"><button aria-pressed="true">Music</button><button aria-pressed="false">Games</button><button aria-pressed="false">Other</button></nav><small id="itemCount">Loading gallery…</small></div><button class="secondary small" id="refresh">Refresh</button></div>
+ <input id="search" type="search" placeholder="Search artists, albums or tracks" aria-label="Search library">
+ <section id="games" hidden class="card game-library" aria-label="PS5 games"><div class="sectionhead"><div><h2>PS5 Games</h2><small>Automatically discovered games and rotating timer backgrounds.</small></div><button id="refreshGames" class="secondary small">Refresh games</button></div><p id="gameStatus" role="status">Loading games…</p><div id="gameList"></div></section>
  <div id="gallery"></div>
- <hr><div class="status" id="status" role="status" aria-live="polite">Opening gallery…</div>
  <p class="subtext">Images and matching rules are saved on the separate <strong>storage</strong> drive. No artwork is written to the Govee’s permanent memory. Temporary previews automatically expire.</p>
  <p class="subtext" id="liveStatus"></p>
 </section>
-</div>
-<section class="card game-library" aria-label="PS5 games"><div class="sectionhead"><div><h2>PS5 Games</h2><small>Automatically discovered games and rotating timer backgrounds.</small></div><button id="refreshGames" class="secondary small">Refresh games</button></div><p id="gameStatus" role="status">Loading games…</p><div id="gameList"></div></section>
 </main>
 <script>
 "use strict";
@@ -202,9 +231,10 @@ function newArtwork(){
  if(busy)return;
  uploadForGame=null;
  stopAnimation();selectedId=null;source=null;fileChanged=false;hasPreview=false;mappings=[];
+ $("artist").value=$("album").value=$("track").value="";
  $("artName").value="";$("file").value="";$("editorTitle").textContent="Create artwork";
  $("selectedInfo").textContent="Choose an image or drop one into the uploader.";
- resetCrop();draw();renderRules();updateActions();renderGallery();
+ resetCrop();draw();renderRules();updateActions();document.querySelectorAll(".artcard").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.id===selectedId)));
 }
 $("newButton").onclick=newArtwork;
 async function editItem(id){
@@ -212,30 +242,130 @@ async function editItem(id){
  uploadForGame=null;
  const item=items.find(x=>x.id===id);if(!item)return;
  stopAnimation();source=null;draw();updateActions();selectedId=id;mappings=(item.mappings||[]).map(x=>({...x}));fileChanged=false;
+ $("artist").value=item.music?.artist||"";$("album").value=item.music?.album||"";$("track").value=item.music?.track||"";
  $("artName").value=item.name;$("editorTitle").textContent="Edit artwork";
  $("selectedInfo").textContent="Saved image: "+item.file+". Upload another image to replace it, or edit the name and matches.";
  $("file").value="";resetCrop();
  try{
   const url="api/artwork/image/"+encodeURIComponent(id)+"?v="+Date.now();
-  if(item.animation){const response=await fetch(url);if(!response.ok)throw Error("Could not load animation");await loadFile(new File([await response.blob()],"saved.gif",{type:"image/gif"}));fileChanged=false;}else{source=await makeImage(url);draw();}renderRules();updateActions();renderGallery();
+  if(item.animation){const response=await fetch(url);if(!response.ok)throw Error("Could not load animation");await loadFile(new File([await response.blob()],"saved.gif",{type:"image/gif"}));fileChanged=false;}else{source=await makeImage(url);draw();}renderRules();updateActions();document.querySelectorAll(".artcard").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.id===selectedId)));
  }catch(err){notice(err.message,"error");}
 }
-function renderGallery(){
- const root=$("gallery");root.replaceChildren();
- items.forEach(item=>{
-  const card=document.createElement("div");card.className="artcard"+(selectedId===item.id?" active":"");
-  const img=document.createElement("img");img.loading="lazy";img.alt=item.name+" pixel preview";
-  img.src="api/artwork/image/"+encodeURIComponent(item.id)+"?v="+(item.updated_at||0);
-  const heading=document.createElement("h3");heading.textContent=item.name;
-  const desc=document.createElement("p");const rules=item.mappings||[];
-  desc.textContent=rules.length?rules.map(m=>m.kind+": "+m.value).join(" · "):"Manual artwork";
-  const edit=document.createElement("button");edit.className="secondary";edit.textContent="Select / edit";
-  edit.onclick=()=>editItem(item.id);
-  card.append(img,heading,desc,edit);root.append(card);
- });
- if(!items.length){const msg=document.createElement("p");msg.textContent="No saved artwork yet.";root.append(msg);}
- $("itemCount").textContent=items.length+" saved image"+(items.length===1?"":"s");
+const collator=new Intl.Collator("en-GB",{numeric:true,sensitivity:"base"});
+const fold=value=>value.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase().replace(/['’]/g,"").replace(/[^\p{L}\p{N}]+/gu," ").trim();
+const sorted=map=>[...map.values()].sort((a,b)=>collator.compare(a.name,b.name));
+const expanded=new Set(), offsets=new Map();
+let section="Music", catalog=[], timer;
+function element(tag,cls,label){
+ const el=document.createElement(tag);el.className=cls;
+ if(label!==undefined)el.textContent=label;
+ return el;
 }
+function indexItems(){
+ const games=new Map();
+ for(const game of gameRows)for(const id of game.artwork_ids){
+  if(!games.has(id))games.set(id,[]);
+  games.get(id).push(game.title);
+ }
+ catalog=items.map(item=>{
+  const rules=item.mappings||[], value=kind=>rules.find(m=>m.kind===kind)?.value||"";
+  const song=value("song"), parts=song.split(/\s+[—–-]\s+/);
+  const artist=item.music?.artist||value("artist")||(parts.length>1?parts.shift():"");
+  const album=item.music?.album||value("album");
+  const title=parts.join(" — ")||item.name;
+  const music=!!(song||artist||album);
+  const game=!!(value("game")||games.has(item.id)||item.id==="ps5_default"||/^(gta\b|final fantasy\b)/i.test(item.name));
+  const search=fold([artist,album,item.name,...rules.map(m=>m.value),...(games.get(item.id)||[])].join(" "));
+  return {item,artist:artist||"Unknown artist",album:album||"Unassigned album",title,music,game,search};
+ });
+}
+function card(entry){
+ const {item,title}=entry;
+ const button=element("button","artcard");
+ button.dataset.id=item.id;
+ button.setAttribute("aria-pressed",String(selectedId===item.id));
+ button.title="Select / edit · "+item.name;
+ const img=element("img","");img.alt="";img.loading="lazy";img.decoding="async";
+ img.src="api/artwork/image/"+encodeURIComponent(item.id)+"?v="+(item.updated_at||0);
+ button.append(img,element("span","caption",section==="Music"?title:item.name));
+ if(/^Alt ·/.test(item.name))button.append(element("small","","Alternate"));
+ button.onclick=()=>{openEditor();editItem(item.id);};
+ return button;
+}
+function shelf(album,parent){
+ const head=element("div","albumHead");
+ const row=element("div","strip");row.tabIndex=0;row.role="group";row.setAttribute("aria-label",album.name);
+ const title=element("h3","",album.name);
+ head.append(title,element("small","",album.tracks.length));
+ for(const dir of [-1,1]){
+  const arrow=element("button","ghost",dir<0?"‹":"›");
+  arrow.setAttribute("aria-label",(dir<0?"Previous":"Next")+" tracks on "+album.name);
+  arrow.onclick=()=>row.scrollBy({left:dir*Math.max(150,row.clientWidth-110),behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"});
+  head.append(arrow);
+ }
+ const sync=()=>{
+  const end=row.scrollWidth-row.clientWidth;
+  head.children[2].hidden=head.children[3].hidden=end<=1;
+  head.children[2].disabled=row.scrollLeft<=1;
+  head.children[3].disabled=row.scrollLeft>=end-1;
+ };
+ album.tracks.sort((a,b)=>(a.item.music?.track||Infinity)-(b.item.music?.track||Infinity)||collator.compare(a.title,b.title));
+ for(const track of album.tracks)row.append(card(track));
+ parent.append(head,row);
+ row.scrollLeft=offsets.get(album)||0;
+ row.onscroll=()=>{offsets.set(album,row.scrollLeft);sync();};
+ const observer=new ResizeObserver(sync);observer.observe(row);
+ row.dispose=()=>observer.disconnect();
+}
+function clearRows(root){
+ root.querySelectorAll(".strip").forEach(row=>row.dispose());
+ root.replaceChildren();
+}
+function renderGallery(){
+ const root=$("gallery");clearRows(root);offsets.clear();
+ const query=fold($("search").value), terms=query.split(" ");
+ const results=catalog.filter(e=>(section==="Music"?e.music:section==="Games"?e.game:!e.game&&!e.music)&&terms.every(t=>e.search.includes(t)));
+ $("itemCount").textContent=results.length+" artwork"+(results.length===1?"":"s");
+ root.classList.toggle("music",section==="Music");
+ $("games").hidden=section!=="Games";
+ if(section==="Games")renderGames();
+ if(!results.length){root.append(element("p","",query?"No matching artwork.":"No artwork here yet."));return;}
+ if(section!=="Music"){for(const entry of results)root.append(card(entry));return;}
+ const artists=new Map();
+ for(const entry of results){
+  const key=entry.artist.toLowerCase(), album=entry.album.toLowerCase();
+  if(!artists.has(key))artists.set(key,{name:entry.artist,key,albums:new Map(),count:0});
+  const artist=artists.get(key);artist.count++;
+  if(!artist.albums.has(album))artist.albums.set(album,{name:entry.album,tracks:[]});
+  artist.albums.get(album).tracks.push(entry);
+ }
+ $("itemCount").textContent=artists.size+" artist"+(artists.size===1?"":"s")+" · "+results.length+" artwork"+(results.length===1?"":"s");
+ for(const artist of sorted(artists)){
+  const details=element("details","artist"), summary=element("summary",""), body=element("div","");
+  summary.append(element("strong","",artist.name),element("small","",artist.albums.size+" album"+(artist.albums.size===1?"":"s")+" · "+artist.count));
+  details.append(summary,body);root.append(details);
+  const toggle=()=>{
+   if(!details.isConnected)return;
+   if(!query){if(details.open)expanded.add(artist.key);else expanded.delete(artist.key);}
+   if(!details.open)clearRows(body);
+   else if(!body.childElementCount)for(const album of sorted(artist.albums))shelf(album,body);
+  };
+  details.ontoggle=toggle;
+  details.open=query?artists.size<=5:expanded.has(artist.key);
+  if(details.open)toggle();
+ }
+}
+function openEditor(){
+ $("editor").open=true;$("editor").scrollIntoView({block:"start"});
+}
+$("search").oninput=()=>{clearTimeout(timer);timer=setTimeout(renderGallery,120);};
+for(const tab of $("sections").children)tab.onclick=()=>{
+ section=tab.textContent;
+ for(const other of $("sections").children)other.setAttribute("aria-pressed",String(other===tab));
+ $("search").value="";
+ $("search").placeholder=section==="Music"?"Search artists, albums or tracks":section==="Games"?"Search games or artwork":"Search artwork";
+ renderGallery();
+};
 async function loadGallery(){
  try{
   const result=await api("artwork/gallery");items=result.items||[];
@@ -246,7 +376,7 @@ async function loadGallery(){
   $("storageWarning").textContent=readOnly?("Saving disabled: "+(result.storage?.error||"External storage is not writable")+
     " — the app will not fall back to Home Assistant's internal drive."):"";
   if(selectedId && !items.some(x=>x.id===selectedId))newArtwork();
-  renderGallery();updateActions();await loadGames();
+  indexItems();renderGallery();updateActions();await loadGames();
   notice(readOnly?"Gallery available read-only until the storage drive is mounted.":"Gallery loaded from "+result.storage.path,readOnly?"error":"success");
  }catch(err){readOnly=true;$("storageBadge").textContent="Storage error";notice(err.message,"error");updateActions();}
 }
@@ -256,7 +386,7 @@ $("save").onclick=async()=>{
  const name=$("artName").value.trim();
  if(!name){notice("Give the artwork a name.","error");return;}
  if(!selectedId&&!hasPreview){notice("Choose an image first.","error");return;}
- const payload={id:selectedId||null,name,mappings};
+ const payload={id:selectedId||null,name,mappings,music:{artist:$("artist").value,album:$("album").value,track:Number($("track").value)}};
  busy=true;updateActions();notice("Saving artwork and matching rules to storage…");
  try{
  if(fileChanged||!selectedId){if(animated)Object.assign(payload,await animationPayload());else payload.image_png_base64=canvas.toDataURL("image/png").split(",")[1];}
@@ -309,12 +439,16 @@ function gameMessage(message,error=false){$("gameStatus").textContent=message;$(
 function renderGames(){
  const root=$("gameList");root.replaceChildren();
  for(const game of gameRows){
+  if(!fold($("search").value).split(" ").every(t=>fold(game.title).includes(t)))continue;
   const title=game.title;
   const draft=gameDrafts.get(title)||{ids:[...game.artwork_ids],minutes:game.rotation_minutes};
   const change=()=>{gameOpen.add(title);gameDrafts.set(title,draft);renderGames();};
   const details=document.createElement("details");details.className="game-row";details.open=gameOpen.has(title);
   details.ontoggle=()=>{if(details.open)gameOpen.add(title);else gameOpen.delete(title);};
   const summary=document.createElement("summary");summary.textContent=title+" · "+draft.ids.length+" background"+(draft.ids.length===1?"":"s");details.append(summary);
+  root.append(details);
+  const populate=()=>{
+   if(!details.open||details.children.length>1)return;
   const seen=document.createElement("p");seen.className="subtext";seen.textContent="Last detected: "+new Date(game.last_seen*1000).toLocaleString();details.append(seen);
   for(const [i,id] of draft.ids.entries()){
    const item=items.find(x=>x.id===id);if(!item)continue;
@@ -336,17 +470,19 @@ function renderGames(){
   duration.oninput=()=>{draft.minutes=Number(duration.value);gameDrafts.set(title,draft);};durationWrap.append(durationLabel,duration);settings.append(durationWrap);details.append(settings);
   const actions=document.createElement("div");actions.className="actions";
   actions.append(gameButton("Save rotation",async()=>{try{const v=await post("games/update",{title,artwork_ids:draft.ids,rotation_minutes:draft.minutes});gameDrafts.delete(title);await loadGames();gameMessage("Saved rotation for "+v.game.title);}catch(e){gameMessage(e.message,true);}}));
-  actions.append(gameButton("Upload new artwork",()=>{if(busy)return;newArtwork();uploadForGame=title;$("selectedInfo").textContent="New artwork for "+title+" — save it to add it to this game’s rotation.";$("dropzone").scrollIntoView({behavior:"smooth"});$("file").click();}));
-  details.append(actions);root.append(details);
+  actions.append(gameButton("Upload new artwork",()=>{if(busy)return;openEditor();newArtwork();uploadForGame=title;$("selectedInfo").textContent="New artwork for "+title+" — save it to add it to this game’s rotation.";$("dropzone").scrollIntoView({behavior:"smooth"});$("file").click();}));
+  details.append(actions);
+  };
+  details.addEventListener("toggle",populate);populate();
  }
  if(!gameRows.length){const p=document.createElement("p");p.textContent="No games detected yet. Start a PS5 game to add it automatically.";root.append(p);}
 }
 async function loadGames(){
  if(gameLoading)return;gameLoading=true;
- try{const v=await api("games");gameRows=v.games||[];renderGames();gameMessage(gameRows.length+" detected game"+(gameRows.length===1?"":"s"));}
+ try{const v=await api("games");gameRows=v.games||[];indexItems();if(section==="Games")renderGallery();gameMessage(gameRows.length+" detected game"+(gameRows.length===1?"":"s"));}
  catch(e){gameMessage(e.message,true);}finally{gameLoading=false;}
 }
 $("refreshGames").onclick=loadGames;
-draw();renderRules();loadGallery();refreshLive();setInterval(refreshLive,12000);setInterval(()=>{if(!gameDrafts.size)loadGames();},30000);
+draw();renderRules();loadGallery();refreshLive();setInterval(refreshLive,12000);setInterval(()=>{if(!gameDrafts.size&&!gameOpen.size)loadGames();},30000);
 </script>
 </body></html>

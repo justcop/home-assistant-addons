@@ -544,6 +544,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True, "active": False})
             if self.path == "/api/games/update":
                 return self.reply(200,{"game":game_library.update(body)})
+            if self.path == "/api/artwork/music-labels":
+                return self.reply(200, {"updated": artwork_store.label_music(body.get("labels"))})
             if self.path == "/api/artwork/save":
                 item=artwork_store.save(body)
                 return self.reply(200,{"ok":True,"item":item})
