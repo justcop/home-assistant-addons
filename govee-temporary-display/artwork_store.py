@@ -243,6 +243,46 @@ def _mappings(value):
     return result
 
 
+def _music(value):
+    if not isinstance(value, dict):
+        raise ValueError("Expected music labels")
+    result = {}
+    for field in ("artist", "album"):
+        label = value.get(field, "")
+        if not isinstance(label, str) or len(label) > 200:
+            raise ValueError("Invalid music label")
+        if label.strip():
+            result[field] = label.strip()
+    number = value.get("track", 0)
+    if type(number) is not int or not 0 <= number <= 9999:
+        raise ValueError("Invalid track number")
+    if number:
+        result["track"] = number
+    return result
+
+
+def label_music(labels):
+    """Backfill missing display labels without touching media or match rules."""
+    if not isinstance(labels, dict) or not 1 <= len(labels) <= MAX_ASSETS:
+        raise ValueError("Expected artwork IDs and music labels")
+    with LOCK:
+        data = _seed()
+        by_id = {item["id"]: item for item in data["items"]}
+        changed = 0
+        for key, value in labels.items():
+            item = by_id.get(key)
+            if not item:
+                raise ValueError("Unknown artwork ID")
+            music = _music(value)
+            if music and not item.get("music"):
+                item["music"] = music
+                changed += 1
+        if changed:
+            _ensure_storage()
+            _write_manifest(data)
+        return changed
+
+
 def save(body, *, request_id=None):
     """Validate, atomically save PNG and metadata to the external disk only."""
     if not isinstance(body,dict):
@@ -268,6 +308,7 @@ def save(body, *, request_id=None):
             raise ValueError("Name must be 1–90 characters")
         name=name.strip()
         mappings=_mappings(body.get("mappings",[]))
+        music = _music(body["music"]) if "music" in body else None
         for candidate in data["items"]:
             if existing and candidate["id"]==existing["id"]:
                 continue
@@ -330,6 +371,8 @@ def save(body, *, request_id=None):
         if normalized_png is not None:
             _ensure_storage()
             _atomic_write(IMAGES/filename,normalized_png)
+        if music is not None:
+            existing["music"] = music
         existing.update(name=name,file=filename,mappings=mappings,updated_at=now,animation=animation)
         if request_id is not None:
             existing["ha_request_id"]=request_id

@@ -34,6 +34,21 @@ class ArtworkStoreTest(unittest.TestCase):
         img.save(stream,format="PNG")
         return base64.b64encode(stream.getvalue()).decode("ascii")
 
+    def test_music_labels_are_optional_atomic_and_independent_of_matches(self):
+        item = store.save({"name":"Song", "image_png_base64":self._png(),
+                           "mappings":[{"kind":"song","value":"Artist — Song"}]})
+        key = item["id"]
+        music = {"artist":"Artist", "album":"Example", "track":2}
+        with self.assertRaises(ValueError):
+            store.label_music({key:music, "missing":music})
+        self.assertEqual(store.label_music({key:music}), 1)
+        self.assertEqual(store.label_music({key:{"album":"Another"}}), 0)
+        self.assertEqual(store.resolve("song","Artist — Song"), key)
+        saved = store.save({"id":key, "name":"Renamed", "mappings":item["mappings"]})
+        self.assertEqual(saved["music"], music)
+        with self.assertRaises(ValueError):
+            store.label_music({key:{"track":-1}})
+
     def test_imports_existing_bundled_art_once(self):
         result=store.gallery()
         self.assertFalse(result["read_only"])
