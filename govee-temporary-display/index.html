@@ -75,6 +75,22 @@ hr{border:0;border-top:1px solid #37415c;margin:16px 0}
 .game-settings>div{min-width:min(145px,100%);overflow:hidden}
 .game-row summary,#status{overflow-wrap:anywhere}
 @media(max-width:430px){#sections{gap:2px}#sections button{padding:8px}#games{padding:10px}}
+#shelfCard{margin:10px 0;overflow-wrap:anywhere;background:linear-gradient(108deg,#19233c,#141e32)}
+.shelfLine{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+#shelfBar{width:100%;height:12px;border:0;border-radius:10px;overflow:hidden;background:#343e59;margin:13px 0 7px;accent-color:#61e2c5}
+#shelfBar::-webkit-progress-bar{background:#343e59}
+#shelfBar::-webkit-progress-value{background:linear-gradient(95deg,#86a7ff,#61e2c5);transition:width .3s ease;border-radius:8px}
+#shelfFraction{font-variant-numeric:tabular-nums;color:#8ce6d2}
+#shelfDetails summary{cursor:pointer;padding:7px 0;color:#b3caff;font-weight:600}
+#shelfNext,#shelfMessage,#shelfError{font-size:14px}
+#shelfNext{margin-top:4px;color:#b3c4df}
+#shelfFind,#shelfFilter{flex:1 1 200px;min-width:0}
+#shelfRows{max-height:min(45vh,430px);overflow:auto;overscroll-behavior:contain;margin:10px 0}
+#shelfRows details{border-top:1px solid var(--line);padding:6px 6px 6px 0}
+#shelfRows summary{color:var(--ink);font-size:14px}
+#shelfRows p{font-size:14px;margin:4px 0 6px 16px}
+#shelfDetails .shelfLine{justify-content:flex-start;margin:10px 0}
+#shelfError{color:var(--danger)}
 </style>
 </head>
 <body><main>
@@ -84,6 +100,22 @@ hr{border:0;border-top:1px solid #37415c;margin:16px 0}
 </header>
 <div id="storageWarning" class="hidden" role="alert"></div>
  <div class="status" id="status" role="status" aria-live="polite">Opening gallery…</div>
+<section class="card" id="shelfCard" aria-label="AudioShelf progress">
+ <div class="shelfLine"><div class="eyebrow">AudioShelf · Album artwork</div><strong id="shelfFraction"></strong></div>
+ <progress id="shelfBar" aria-label="Albums with verified animations" max="1" value="0"></progress>
+ <div id="shelfMessage" role="status">Checking saved animations…</div>
+ <div id="shelfNext"></div>
+ <details id="shelfDetails"><summary>View progress and remaining tracks</summary>
+  <div class="shelfLine"><input id="shelfFind" type="search" aria-label="Find a project album" placeholder="Search artist, album or missing track">
+  <select id="shelfFilter" aria-label="Filter albums"><option value="open">Unfinished albums</option><option value="all">All albums</option><option value="done">Verified albums</option><option value="length">Other loop lengths</option><option value="review">Needs review</option></select></div>
+  <div id="shelfRows"></div>
+  <small id="shelfTime"></small>
+  <div class="shelfLine"><button class="secondary small" id="shelfCheck">Check again</button><button class="secondary small" id="shelfExport" disabled>Save remaining tracks</button>
+  <button class="ghost small" id="shelfLoad">Import AudioShelf JSON</button><input type="file" hidden id="shelfFile" accept="application/json,.json"></div>
+  <small>Each album counts once every track has a matching, readable animation. Artwork creation can resume from the first gap. Reimport your collection to include shelf changes.</small>
+ </details>
+ <div id="shelfError" role="alert"></div>
+</section>
 <details id="editor"><summary>Artwork editor</summary>
 <section class="card" aria-label="Artwork editor">
  <div class="sectionhead"><h2 id="editorTitle">Create artwork</h2><button class="secondary small" id="newButton">+ New image</button></div>
@@ -483,6 +515,77 @@ async function loadGames(){
  catch(e){gameMessage(e.message,true);}finally{gameLoading=false;}
 }
 $("refreshGames").onclick=loadGames;
+let shelfState={},shelfRows=[],shelfBusy=false,shelfStamp="";
+const shelfNumber=n=>n.toLocaleString("en-GB");
+function showShelfRows(){
+ const target=$("shelfRows"), filter=$("shelfFilter").value, q=fold($("shelfFind").value);
+ const open=new Set([...target.querySelectorAll("details[open]")].map(d=>d.dataset.uid));
+ const frag=document.createDocumentFragment();
+ for(const r of shelfRows){
+  if(filter==="open"&&r.complete||filter==="done"&&!r.complete||filter==="length"&&!r.shorter.length||
+     filter==="review"&&!(r.provisional||!r.total||r.failed.length))continue;
+  if(q&&!fold([r.artist,r.title,...r.missing,...r.failed,...r.shorter].join(" ")).includes(q))continue;
+  const line=element("details","");line.dataset.uid=r.id;line.open=open.has(r.id);
+  line.append(element("summary","",r.artist+" — "+r.title+" · "+(r.total?r.verified+"/"+r.total:"No tracklist")+(r.provisional?" · Provisional":"")));
+  if(r.missing.length)line.append(element("p","","Needs artwork · "+r.missing.join(" / ")));
+  if(r.failed.length)line.append(element("p","","Check saved file · "+r.failed.join(" / ")));
+  if(r.shorter.length)line.append(element("p","","Other loop length · "+r.shorter.join(" / ")));
+  line.append(element("p","",r.installed+" installed · "+r.verified+" verified · "+r.full+" at 24 seconds"));
+  frag.append(line);
+ }
+ if(!frag.childNodes.length)frag.append(element("p","","No matching albums."));
+ target.replaceChildren(frag);
+}
+async function readShelf(){
+ if(shelfBusy)return;
+ shelfBusy=true;
+ try{
+  const s=await api("shelf/summary");
+  if(s.error)throw Error(s.error);
+  if(!s.ready){$("shelfMessage").textContent=s.status;return;}
+  shelfState=s;
+  $("shelfError").textContent="";
+  $("shelfBar").max=s.albums;$("shelfBar").value=s.complete;
+  $("shelfFraction").textContent=s.complete+" / "+s.albums+" albums · "+Math.floor(s.complete*100/s.albums)+"%";
+  $("shelfMessage").textContent=shelfNumber(s.installed)+" installed · "+shelfNumber(s.verified)+" of "+shelfNumber(s.total)+" tracks verified · "+shelfNumber(s.full)+" at 24 seconds"+(s.checking?" · Checking "+s.checking+" files":"");
+  $("shelfNext").textContent=s.next?"Next · "+s.next.artist+" — "+s.next.title+" · "+s.next.missing.length+" missing":s.checking?"Checking saved files…":s.complete===s.albums?"Every album has playable artwork.":"Open the list to review the remaining albums.";
+  $("shelfTime").textContent="Last gallery change "+new Date(s.updated*1000).toLocaleString("en-GB")+" · "+s.full_albums+" albums entirely at 24 seconds";
+  const key=[s.batch,s.checked,s.verified,s.missing,s.failed,s.gallery].join("/");
+  if($("shelfDetails").open&&key!==shelfStamp){
+   const data=await api("shelf/project");
+   if(!data.ready)throw Error(data.error||data.status);
+   shelfRows=data.rows;shelfStamp=key;showShelfRows();$("shelfExport").disabled=false;
+  }
+ }catch(e){$("shelfError").textContent="Progress unavailable. "+e.message+" Retrying automatically.";$("shelfExport").disabled=true;shelfStamp="";}
+ finally{shelfBusy=false;}
+}
+$("shelfDetails").ontoggle=readShelf;
+$("shelfFind").oninput=$("shelfFilter").onchange=showShelfRows;
+$("shelfExport").onclick=()=>{
+ const data={batch:shelfState.batch,albums:shelfRows.filter(r=>!r.complete||r.shorter.length)};
+ const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+ const a=document.createElement("a");a.href=url;a.download="AudioShelf-remaining.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);
+};
+$("shelfCheck").onclick=async()=>{
+ try{await post("shelf/check",{});shelfStamp="";setTimeout(readShelf,1000);}
+ catch(e){$("shelfError").textContent=e.message;}
+};
+$("shelfLoad").onclick=()=>$("shelfFile").click();
+$("shelfFile").onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;e.target.value="";
+ try{
+  if(file.size>60000000)throw Error("Collection export exceeds 60 MB.");
+  const doc=JSON.parse(await file.text());
+  if(doc.format!=="audioshelf-1"||!doc.albums?.length)throw Error("Choose an AudioShelf collection export.");
+  const albums=doc.albums.map(a=>({id:a.id,artist:a.artists.map(x=>x.name).join(", "),title:a.title,tracks:a.tracks.map(t=>t.title)}));
+  if(!confirm("Track these "+albums.length+" albums? This replaces the project list. All gallery files are kept."))return;
+  const batch="web-"+Date.now();
+  await post("shelf/import",{batch,previous:shelfState.batch||null,offset:0,total:albums.length,albums});
+  shelfStamp="";setTimeout(readShelf,1000);
+ }catch(err){alert("Import failed. "+err.message);}
+};
+readShelf();setInterval(()=>{if(!document.hidden)readShelf();},6000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)readShelf();});
 draw();renderRules();loadGallery();refreshLive();setInterval(refreshLive,12000);setInterval(()=>{if(!gameDrafts.size&&!gameOpen.size)loadGames();},30000);
 </script>
 </body></html>

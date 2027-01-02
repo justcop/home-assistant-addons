@@ -15,6 +15,7 @@ from ha_countdown import CountdownBinding, render_frames as render_countdown_fra
 from artwork_modes import get_artwork_rgb, list_artwork_modes, is_artwork_mode
 import artwork_store
 import game_library
+import shelf_progress
 
 WIDTH, HEIGHT, FRAME_BYTES = 52, 32, 4992
 MAX_FRAMES = 2400
@@ -222,12 +223,7 @@ def ha_artwork_events():
 
 
 def resolve_music_artwork(track):
-    """Prefer artist-qualified exact song names over older title-only mappings."""
-    for value in (track["artist"]+" — "+track["title"],track["title"]):
-        item_id=artwork_store.resolve("song",value)
-        if item_id:
-            return item_id
-    return None
+    return shelf_progress.resolve(track["artist"], track["title"])
 
 
 def save_artwork_batch(items):
@@ -481,6 +477,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200,{"games":game_library.list_games()})
             except (OSError,ValueError,TypeError,KeyError) as exc:
                 self.reply(503,{"error":str(exc)[:250]})
+        elif self.path in ("/api/shelf/summary", "/api/shelf/queue", "/api/shelf/project"):
+            self.reply(200, shelf_progress.report(self.path.rsplit("/", 1)[-1]))
         elif self.path == "/api/artwork/storage":
             self.reply(200, artwork_store.gallery()["storage"])
         elif self.path == "/api/artwork/gallery":
@@ -544,6 +542,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True, "active": False})
             if self.path == "/api/games/update":
                 return self.reply(200,{"game":game_library.update(body)})
+            if self.path == "/api/shelf/import":
+                return self.reply(200, shelf_progress.install(body))
+            if self.path == "/api/shelf/check":
+                shelf_progress.WAKE.set()
+                return self.reply(200, {"queued": True})
             if self.path == "/api/artwork/music-labels":
                 return self.reply(200, {"updated": artwork_store.label_music(body.get("labels"))})
             if self.path == "/api/artwork/save":
@@ -706,6 +709,16 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, ValueError, TypeError, binascii.Error, json.JSONDecodeError, zlib.error) as exc:
             return self.reply(400, {"error": str(exc)})
 
+def project_notification(message):
+    data = {"notification_id": "govee_shelf_progress"}
+    if message:
+        data.update(title="Govee Pixel Studio · AudioShelf", message=message)
+    with ha_request("/services/persistent_notification/" + ("create" if message else "dismiss"), data):
+        pass
+
+
+threading.Thread(target=shelf_progress.audit, args=(project_notification,),
+                 name="shelf-audit", daemon=True).start()
 threading.Thread(target=sender, name="udp-sender", daemon=True).start()
 threading.Thread(target=ha_artwork_events, name="ha-artwork-events", daemon=True).start()
 threading.Thread(target=ha_music_guard, name="ha-music-guard", daemon=True).start()
