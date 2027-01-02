@@ -431,6 +431,9 @@ class Spotify:
         Legacy direct plays retain their existing transfer/mode safeguards.
         """
         tracks, uris = self.play_tracks(album, disc_number)
+        def playback_body():
+            context = self.sdk_verified_album_context(album, disc_number, uris)
+            return {'context_uri': context, 'position_ms': 0} if context else {'uris': uris, 'position_ms': 0}
         def stage(name):
             if guard:
                 guard()
@@ -453,8 +456,9 @@ class Spotify:
                     raise AppError('Your preferred Spotify device is unavailable. Open Spotify on it, or choose another device.', 409)
                 params = {'device_id': device['id']}
                 stage('preparing_explicit_play')
+                body = playback_body()
                 def send_to_discovered_phone():
-                    return self.api('PUT', 'me/player/play', params, {'uris': uris, 'position_ms': 0})
+                    return self.api('PUT', 'me/player/play', params, body))
                 dispatch(send_to_discovered_phone) if dispatch else send_to_discovered_phone()
                 self.store.set_setting('last_played_album', album['id'])
                 return {'started': True, 'started_at': time.time(), 'track_count': len(uris),
@@ -541,10 +545,11 @@ class Spotify:
                         break
                 else:
                     raise AppError('Turn Shuffle and Repeat off in Spotify, then try Play Album again.')
-            # Explicit ordered URIs, never an album context or bonus tracks.
+            # Use native context only when every track matches exactly.
             stage('preparing_explicit_play')
+            body = playback_body()
             def send():
-                return self.api('PUT', 'me/player/play', params, {'uris': uris, 'position_ms': 0})
+                return self.api('PUT', 'me/player/play', params, body))
             dispatch(send) if dispatch else send()
             self.store.set_setting('last_played_album', album['id'])
             return {'started': True, 'started_at': time.time(), 'track_count': len(uris),
