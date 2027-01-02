@@ -542,6 +542,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True, "active": False})
             if self.path == "/api/games/update":
                 return self.reply(200,{"game":game_library.update(body)})
+            if self.path == "/api/shelf/resolve":
+                mode = shelf_progress.resolve(shelf_progress.clean(body["artist"]),
+                                              shelf_progress.clean(body["title"], 450))
+                return self.reply(200, {"matched": mode is not None, "mode": mode})
             if self.path == "/api/shelf/import":
                 return self.reply(200, shelf_progress.install(body))
             if self.path == "/api/shelf/check":
@@ -562,6 +566,9 @@ class Handler(BaseHTTPRequestHandler):
                 kind=body.get("kind")
                 value=body.get("value")
                 mode=artwork_store.resolve(kind,value)
+                if not mode and kind == "song" and " — " in value:
+                    mode=shelf_progress.lookup(shelf_progress.music_index(artwork_store.gallery()["items"]),
+                                               *value.split(" — ", 1))
                 if bool(body.get("show",False)) and mode:
                     timeout=int(body.get("timeout",DEFAULT_TIMEOUT))
                     if not 1<=timeout<=MAX_TIMEOUT:

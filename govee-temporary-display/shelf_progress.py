@@ -88,10 +88,47 @@ def install(body):
         return {"saved": False, "count": len(pending)}
 
 
+# Recognise only presentation/edition qualifiers at the end of a title.
+# Leave acoustic, live, demo, remix, reprise and numbered parts intact.
+EDITION = re.compile(
+    r"(?:\s*[(\[]\s*|\s+[-–—/]\s*|\s+(?=(?:19|20)\d\d\s|re-?master))"
+    r"(?:(?:19|20)\d\d\s+)?(?:(?:digital(?:ly)?|stereo|mono)\s+)?"
+    r"(?:re-?master(?:ed|z)?(?:\s+(?:edition|version|mix))?"
+    r"|(?:stereo|mono)(?:\s+(?:mix|version))?|(?<=[0-9] )mix)"
+    r"(?:\s*[-/ ]?\s*(?:19|20)\d\d)?\s*[)\]]?\s*$"
+)
+PUNCTUATION = str.maketrans({"’": "'", "‘": "'", "‐": "-", "‑": "-", "–": "-", "—": "-"})
+
+
+def typography(s):
+    return store._normalize(unicodedata.normalize("NFKC", s).translate(PUNCTUATION))
+
+
+def base_title(title):
+    title = typography(title)
+    while True:
+        short = EDITION.sub("", title).strip()
+        if not short or short == title:
+            return title
+        title = short
+
+
 def folded(s):
-    s = unicodedata.normalize("NFKC", s).casefold()
-    s = re.sub(r"\s+[-(\[]\s*(?:\d{4} )?re-?master(?:ed)?(?: \d{4})?[)\]]?$", "", s)
-    return "".join(c for c in s if c.isalnum() or c in "+&")
+    s = re.sub(r"\bpts?\.?\s*(?=\d)", "part", s)
+    s = re.sub(r"\bparts?\s*(?=\d)", "part", s)
+    s = re.sub(r"\s+[&+]\s+", " and ", s)
+    bare = "".join(c for c in unicodedata.normalize("NFKD", s) if c.isalnum() or c == "+")
+    return bare or s
+
+
+# Only apply documented alternate titles within the specified artist.
+SUBTITLES = {("thebeatles", "norwegianwoodthisbirdhasflown"): "norwegianwood",
+             ("pinkfloyd", "breatheintheair"): "breathe"}
+
+
+def song_key(artist, title):
+    who, what = folded(typography(artist)), folded(base_title(title))
+    return who, SUBTITLES.get((who, what), what)
 
 
 def music_index(items):
@@ -104,9 +141,11 @@ def music_index(items):
             exact[store._normalize(value)] = row["id"]
             if " — " in value:
                 artist, title = value.split(" — ", 1)
-                pair = (folded(artist), folded(title))
+                pair = song_key(artist, title)
                 if all(pair):
-                    variants.setdefault(pair, set()).add(row["id"])
+                    # Prefer an unqualified studio entry over a dated variant.
+                    candidate = (base_title(title) != typography(title), base_title(title), row["id"])
+                    variants.setdefault(pair, []).append(candidate)
     return exact, variants
 
 
@@ -115,15 +154,25 @@ def lookup(index, artist, title):
     key = store._normalize(artist + " — " + title)
     if key in exact:
         return exact[key]
-    candidates = variants.get((folded(artist), folded(title)), set())
-    if len(candidates) == 1:
-        return next(iter(candidates))
+    candidates = variants.get(song_key(artist, title), ())
+    if candidates:
+        canonical = base_title(title)
+        return min(candidates, key=lambda c: (c[1] != canonical, c[0]))[2]
     return None
 
 
+_INDEX = (None, None)
+
+
 def resolve(artist, title):
-    exact, variants = music_index(store.gallery()["items"])
-    return lookup((exact, variants), artist, title) or exact.get(store._normalize(title))
+    global _INDEX
+    with store.LOCK:
+        stamp = signature(store.MANIFEST) if store._mounted() else None
+        if not stamp or stamp != _INDEX[0]:
+            data = store.gallery()
+            _INDEX = (stamp if not data["read_only"] else None, music_index(data["items"]))
+        index = _INDEX[1]
+    return lookup(index, artist, title) or index[0].get(store._normalize(title))
 
 
 def inspect_gif(path):
@@ -161,13 +210,19 @@ def snapshot(plan, items, checks):
     index = music_index(items)
     animations = {r["id"] for r in items if r.get("animation") and store.ID_RE.fullmatch(r["id"])}
     albums, pending, paths = [], {}, {}
+    needed = set()
     for a in plan["albums"]:
         row = {k: a[k] for k in ("id", "artist", "title", "provisional")}
         row.update(total=len(a["tracks"]), verified=0, installed=0, full=0, missing=[], failed=[], shorter=[])
         for title in a["tracks"]:
             uid = lookup(index, a["artist"], title)
             if not uid:
-                row["missing"].append(title)
+                key = song_key(a["artist"], title)
+                if key not in needed:
+                    row["missing"].append(title)
+                    needed.add(key)
+                else:
+                    row.setdefault("shared", []).append(title)
                 continue
             if uid not in animations:
                 row["failed"].append(title)
@@ -193,9 +248,9 @@ def snapshot(plan, items, checks):
         row["complete"] = row["verified"] == row["total"] > 0
         albums.append(row)
     summary = {k: sum(r[k] for r in albums) for k in ("installed", "total", "verified", "full")}
-    summary.update(ready=True, albums=len(albums), complete=sum(r["complete"] for r in albums),
+    summary.update(needed=len(needed), ready=True, albums=len(albums), complete=sum(r["complete"] for r in albums),
                    full_albums=sum(r["full"] == r["total"] > 0 for r in albums),
-                   missing=sum(len(r["missing"]) for r in albums),
+                   missing=sum(len(r["missing"])+len(r.get("shared", [])) for r in albums),
                    failed=sum(len(r["failed"]) for r in albums), checking=len(pending),
                    batch=plan["batch"], imported=plan["imported"], checked=int(time.time()),
                    updated=int(store.MANIFEST.stat().st_mtime), capacity=store.MAX_ASSETS,

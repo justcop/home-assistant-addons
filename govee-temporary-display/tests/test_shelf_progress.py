@@ -56,13 +56,20 @@ class TestShelf(unittest.TestCase):
         self.assertEqual(check(cache)[0]["complete"],0)
         self.assertEqual(p.snapshot(plan,[],{})[0]["missing"],1)
 
-    def test_no_cross_artist_or_ambiguous_alias(self):
+    def test_equivalent_editions_and_exact_priority(self):
         index=p.music_index([self.item])
         self.assertIsNone(p.lookup(index, "Other", "Track"))
         self.assertEqual(p.lookup(index, "Band", "Track"),"art_one")
         other=dict(self.item,id="art_two",mappings=[dict(kind="song",value="Band — Track (Remastered)")])
         index=p.music_index([self.item,other])
-        self.assertIsNone(p.lookup(index, "Band", "Track"))
+        self.assertEqual(p.lookup(index, "Band", "Track"), "art_one")
+        for variant in ("Track - Remastered 2022", "Track [2022 Remaster]", "Track (2022 Mix)",
+                        "Track - 2004 Remastered Edition", "Track - Stereo Mix", "Track 2022 Remasterz",
+                        "Track - 2011 Remastered Version", "Track (Mono) - Remastered 2009"):
+            self.assertEqual(p.lookup(index, "Band", variant), "art_one", variant)
+        for variant in ("Track - Live", "Track (demo)", "Track - Acoustic", "Track (2022 Remix)",
+                        "Track, Part 2", "Track 2022", "Track - Reprise"):
+            self.assertIsNone(p.lookup(index, "Band", variant), variant)
         self.assertEqual(p.lookup(index, "Band", "Track (Remastered)"),"art_two")
 
     def test_drive_alert_and_recovery(self):
@@ -82,3 +89,14 @@ class TestShelf(unittest.TestCase):
         self.assertEqual(len(notices),2)
         self.assertIsNone(notices[-1])
         self.assertEqual(p.report()["missing"],1)
+
+    def test_one_missing_design_across_discs(self):
+        plan=dict(albums=p.validate([dict(self.album,tracks=["Track", "Track (2022 Mix)"]),
+                                     dict(self.album,id="two",tracks=["Track - 2022 Remaster"])]),
+                  batch="first",imported=1)
+        report,_=p.snapshot(plan,[],{})
+        self.assertEqual((report["missing"],report["needed"]),(3,1))
+        self.assertEqual(report["rows"][1]["shared"],["Track - 2022 Remaster"])
+        self.assertFalse(report["rows"][1]["complete"])
+        self.assertEqual(p.song_key("Band","When I’m Sixty‐Four"),p.song_key("Band","When I'm Sixty-Four"))
+        self.assertNotEqual(p.song_key("Band","Revolution 9"),p.song_key("Band","Revolution 1"))
