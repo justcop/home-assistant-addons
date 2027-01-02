@@ -285,7 +285,9 @@ async function editItem(id){
 }
 const collator=new Intl.Collator("en-GB",{numeric:true,sensitivity:"base"});
 const fold=value=>value.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase().replace(/['’]/g,"").replace(/[^\p{L}\p{N}]+/gu," ").trim();
-const sorted=map=>[...map.values()].sort((a,b)=>collator.compare(a.name,b.name));
+const artistKey=name=>name.trim().replace(/^the\s+/i,"");
+const compareArtists=(a,b)=>collator.compare(artistKey(a),artistKey(b))||collator.compare(a,b);
+const sorted=(map,compare=(a,b)=>collator.compare(a,b))=>[...map.values()].sort((a,b)=>compare(a.name,b.name));
 const expanded=new Set(), offsets=new Map();
 let section="Music", catalog=[], timer;
 function element(tag,cls,label){
@@ -372,7 +374,7 @@ function renderGallery(){
   artist.albums.get(album).tracks.push(entry);
  }
  $("itemCount").textContent=artists.size+" artist"+(artists.size===1?"":"s")+" · "+results.length+" artwork"+(results.length===1?"":"s");
- for(const artist of sorted(artists)){
+ for(const artist of sorted(artists,compareArtists)){
   const details=element("details","artist"), summary=element("summary",""), body=element("div","");
   summary.append(element("strong","",artist.name),element("small","",artist.albums.size+" album"+(artist.albums.size===1?"":"s")+" · "+artist.count));
   details.append(summary,body);root.append(details);
@@ -524,10 +526,11 @@ function showShelfRows(){
  for(const r of shelfRows){
   if(filter==="open"&&r.complete||filter==="done"&&!r.complete||filter==="length"&&!r.shorter.length||
      filter==="review"&&!(r.provisional||!r.total||r.failed.length))continue;
-  if(q&&!fold([r.artist,r.title,...r.missing,...r.failed,...r.shorter].join(" ")).includes(q))continue;
+  if(q&&!fold([r.artist,r.title,...r.missing,...(r.shared||[]),...r.failed,...r.shorter].join(" ")).includes(q))continue;
   const line=element("details","");line.dataset.uid=r.id;line.open=open.has(r.id);
   line.append(element("summary","",r.artist+" — "+r.title+" · "+(r.total?r.verified+"/"+r.total:"No tracklist")+(r.provisional?" · Provisional":"")));
   if(r.missing.length)line.append(element("p","","Needs artwork · "+r.missing.join(" / ")));
+  if(r.shared?.length)line.append(element("p","","Shares artwork with another entry · "+r.shared.join(" / ")));
   if(r.failed.length)line.append(element("p","","Check saved file · "+r.failed.join(" / ")));
   if(r.shorter.length)line.append(element("p","","Other loop length · "+r.shorter.join(" / ")));
   line.append(element("p","",r.installed+" installed · "+r.verified+" verified · "+r.full+" at 24 seconds"));
@@ -547,14 +550,14 @@ async function readShelf(){
   $("shelfError").textContent="";
   $("shelfBar").max=s.albums;$("shelfBar").value=s.complete;
   $("shelfFraction").textContent=s.complete+" / "+s.albums+" albums · "+Math.floor(s.complete*100/s.albums)+"%";
-  $("shelfMessage").textContent=shelfNumber(s.installed)+" installed · "+shelfNumber(s.verified)+" of "+shelfNumber(s.total)+" tracks verified · "+shelfNumber(s.full)+" at 24 seconds"+(s.checking?" · Checking "+s.checking+" files":"");
+  $("shelfMessage").textContent=shelfNumber(s.installed)+" installed · "+shelfNumber(s.verified)+" of "+shelfNumber(s.total)+" tracks verified · "+shelfNumber(s.full)+" at 24 seconds · "+shelfNumber(s.needed)+" distinct songs need art"+(s.checking?" · Checking "+s.checking+" files":"");
   $("shelfNext").textContent=s.next?"Next · "+s.next.artist+" — "+s.next.title+" · "+s.next.missing.length+" missing":s.checking?"Checking saved files…":s.complete===s.albums?"Every album has playable artwork.":"Open the list to review the remaining albums.";
   $("shelfTime").textContent="Last gallery change "+new Date(s.updated*1000).toLocaleString("en-GB")+" · "+s.full_albums+" albums entirely at 24 seconds";
   const key=[s.batch,s.checked,s.verified,s.missing,s.failed,s.gallery].join("/");
   if($("shelfDetails").open&&key!==shelfStamp){
    const data=await api("shelf/project");
    if(!data.ready)throw Error(data.error||data.status);
-   shelfRows=data.rows;shelfStamp=key;showShelfRows();$("shelfExport").disabled=false;
+   shelfRows=data.rows.sort((a,b)=>compareArtists(a.artist,b.artist)||collator.compare(a.title,b.title));shelfStamp=key;showShelfRows();$("shelfExport").disabled=false;
   }
  }catch(e){$("shelfError").textContent="Progress unavailable. "+e.message+" Retrying automatically.";$("shelfExport").disabled=true;shelfStamp="";}
  finally{shelfBusy=false;}
