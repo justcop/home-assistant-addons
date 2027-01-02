@@ -232,3 +232,13 @@ automatic display. No overlay, casting or fallback is started. A powered-off
 panel, active PS5, video or gaming mode, countdown or manual artwork takes
 priority. If the PS5 power sensor is unavailable, the other guards still apply.
 Status reports owner kef_auto and matched_artwork while displaying a match.
+
+## AudioShelf artwork progress
+
+Import an AudioShelf collection JSON in the progress panel. This copies only album IDs, artist names, titles and ordered track names. Reimport after changing the shelf. Importing never edits the gallery or AudioShelf. The external gallery supports up to 10,000 items.
+
+A background check follows changes to the saved gallery and rechecks file metadata every three minutes. The open panel polls every six seconds. A verified album has a readable, moving, looping 52×32 GIF for each track. The separate 24-second count measures duration. Neither count assesses artistic quality. Identical track matches can serve more than one album. Artist plus title takes priority. Punctuation and remaster variants are accepted only for an unambiguous match on the artist and song. Title-only fallbacks do not count as verified.
+
+Authenticated ingress clients can read GET /api/shelf/summary, /api/shelf/project or /api/shelf/queue. Resume with the first row containing missing titles. Use the standard create-only artwork batch API, then check progress again. Failed files need inspection. POST /api/shelf/check with an empty JSON object requests a fresh reconciliation. To replace the list, POST /api/shelf/import with batch (unique string), previous (current batch or null), total (album count), offset (zero-based) and albums (objects with id, artist, title, tracks as strings and optional provisional flag). Send contiguous chunks with the same batch ID. The previous list remains active until the final piece is saved. Restart an interrupted import from offset zero. The UI can download a list of remaining work. No generator runs from importing or checking a shelf.
+
+Keep /data/audioshelf-project.json in normal app backups. Restore the app data or reimport the collection to recover the project. The small /data/audioshelf-checks.json validation cache can be recreated by removing it while stopped and restarting. Artwork and gallery.json remain on the independently backed-up external storage volume. Restoring app data alone cannot bring back lost GIFs. Checks report unreadable files or repeated storage failures in Pixel Studio and via a persistent HA notification. The central updater monitors app availability separately.
